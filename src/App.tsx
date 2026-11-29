@@ -2137,9 +2137,32 @@ export default function App() {
 
   // Extended Event Description states (Reader modal & card view expand)
   const [descriptionModalEvent, setDescriptionModalEvent] = useState<ScheduleEvent | null>(null);
+  const [descriptionModalSection, setDescriptionModalSection] = useState<'description' | 'registration' | 'purchasing' | 'winner'>('description');
   const [descriptionModalFontSize, setDescriptionModalFontSize] = useState<'sm' | 'base' | 'lg' | 'xl'>('base');
   const [expandedDescriptions, setExpandedDescriptions] = useState<Record<string, boolean>>({});
+  const [expandedPeriodNotes, setExpandedPeriodNotes] = useState<Record<string, boolean>>({});
   const [descriptionModalCopied, setDescriptionModalCopied] = useState<boolean>(false);
+  const [notesEditorHeights, setNotesEditorHeights] = useState<{
+    registration: number;
+    purchasing: number;
+    winner: number;
+  }>({
+    registration: 112,
+    purchasing: 144,
+    winner: 112
+  });
+
+  // Scroll Extended Reader to the requested section (registration / purchasing / winner) when opened from that card
+  useEffect(() => {
+    if (!descriptionModalEvent || descriptionModalSection === 'description') return;
+    const raf = requestAnimationFrame(() => {
+      const targetEl = document.getElementById(`extended-reader-${descriptionModalSection}`);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [descriptionModalEvent, descriptionModalSection]);
 
   // Close modals on Escape key, or navigate photos with Left/Right arrow keys
   useEffect(() => {
@@ -4430,27 +4453,64 @@ export default function App() {
     showToast(`Translation language: ${langObj?.flag || ''} ${langObj?.name || langCode}`);
   };
 
+  const computeEventTranslationChecksum = (ev: {
+    description?: string;
+    registrationNotes?: string;
+    purchasingNotes?: string;
+    winnerAnnouncementNotes?: string;
+  }) => {
+    const combined = [
+      (ev.description || '').trim(),
+      (ev.registrationNotes || '').trim(),
+      (ev.purchasingNotes || '').trim(),
+      (ev.winnerAnnouncementNotes || '').trim()
+    ].join('\n===AVOCEAN_FIELD_SEP===\n');
+    return computeTextChecksum(combined);
+  };
+
+  const isValidCachedTranslationText = (val?: string) =>
+    Boolean(
+      val &&
+      !val.includes('QUERY LENGTH LIMIT') &&
+      !val.startsWith('MYMEMORY WARNING')
+    );
+
   const handleTranslateEventDescription = async (
     eventId: string,
     text: string,
     targetLangCode?: string,
-    forceRefresh: boolean = false
+    forceRefresh: boolean = false,
+    eventOverride?: ScheduleEvent
   ) => {
     const lang = targetLangCode || preferredTranslationLang;
-    if (!text.trim()) return;
+    const targetEv =
+      eventOverride ||
+      events.find((e) => e.id === eventId) ||
+      (descriptionModalEvent?.id === eventId ? descriptionModalEvent : undefined);
 
-    const currentChecksum = computeTextChecksum(text);
+    const descText = (text || targetEv?.description || '').trim();
+    const regNotesText = (targetEv?.registrationNotes || '').trim();
+    const purchasingNotesText = (targetEv?.purchasingNotes || '').trim();
+    const winnerNotesText = (targetEv?.winnerAnnouncementNotes || '').trim();
+
+    if (!descText && !regNotesText && !purchasingNotesText && !winnerNotesText) return;
+
+    const currentChecksum = computeEventTranslationChecksum({
+      description: descText,
+      registrationNotes: regNotesText,
+      purchasingNotes: purchasingNotesText,
+      winnerAnnouncementNotes: winnerNotesText
+    });
     const eventCache = translationsCache[eventId];
     const isChecksumValid = eventCache && eventCache._sourceChecksum === currentChecksum;
 
-    // If already in cache for this event and target language, and source checksum matches, and not forcing refresh:
+    // If already in cache for every present field in this target language and checksum matches:
     if (!forceRefresh && isChecksumValid) {
-      const existing = eventCache[lang];
-      if (
-        existing &&
-        !existing.includes('QUERY LENGTH LIMIT') &&
-        !existing.startsWith('MYMEMORY WARNING')
-      ) {
+      const hasDesc = !descText || isValidCachedTranslationText(eventCache[lang]);
+      const hasReg = !regNotesText || isValidCachedTranslationText(eventCache[`${lang}__registration`]);
+      const hasPurchasing = !purchasingNotesText || isValidCachedTranslationText(eventCache[`${lang}__purchasing`]);
+      const hasWinner = !winnerNotesText || isValidCachedTranslationText(eventCache[`${lang}__winner`]);
+      if (hasDesc && hasReg && hasPurchasing && hasWinner) {
         setActiveTranslationViews((prev) => ({ ...prev, [eventId]: true }));
         return;
       }
@@ -4458,18 +4518,34 @@ export default function App() {
 
     setTranslatingEventId(eventId);
     try {
-      const translated = await translateText(text, lang);
+      const [
+        translatedDesc,
+        translatedReg,
+        translatedPurchasing,
+        translatedWinner
+      ] = await Promise.all([
+        descText ? translateText(descText, lang) : Promise.resolve(''),
+        regNotesText ? translateText(regNotesText, lang) : Promise.resolve(''),
+        purchasingNotesText ? translateText(purchasingNotesText, lang) : Promise.resolve(''),
+        winnerNotesText ? translateText(winnerNotesText, lang) : Promise.resolve('')
+      ]);
+
       setTranslationsCache((prev) => {
         const prevEvent = prev[eventId];
         // If checksum changed, clear previous stale language versions so we don't mix old & new translations
         const base = prevEvent?._sourceChecksum === currentChecksum ? prevEvent : {};
+        const updatedFields: Record<string, string> = {
+          ...base,
+          _sourceChecksum: currentChecksum
+        };
+        if (translatedDesc) updatedFields[lang] = translatedDesc;
+        if (translatedReg) updatedFields[`${lang}__registration`] = translatedReg;
+        if (translatedPurchasing) updatedFields[`${lang}__purchasing`] = translatedPurchasing;
+        if (translatedWinner) updatedFields[`${lang}__winner`] = translatedWinner;
+
         const next = {
           ...prev,
-          [eventId]: {
-            ...base,
-            _sourceChecksum: currentChecksum,
-            [lang]: translated
-          }
+          [eventId]: updatedFields
         };
         try {
           localStorage.setItem('avocean_translations_cache_v3', JSON.stringify(next));
@@ -5361,509 +5437,817 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Registration / Ticket Period Card */}
-              {regInfo.hasReg && (
-                <div
-                  className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
-                    regInfo.status === 'open'
-                      ? 'bg-gradient-to-br from-emerald-50/90 to-teal-50/70 dark:from-emerald-950/50 dark:to-teal-950/40 border-emerald-300/80 dark:border-emerald-700'
-                      : regInfo.status === 'upcoming'
-                      ? 'bg-gradient-to-br from-amber-50/90 to-yellow-50/70 dark:from-amber-950/50 dark:to-yellow-950/40 border-amber-300/80 dark:border-amber-700'
-                      : 'bg-slate-50/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700'
-                  }`}
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider border shadow-2xs ${regInfo.badgeBg} ${regInfo.badgeText} ${regInfo.badgeBorder}`}>
-                        <span className={`w-2 h-2 rounded-full ${
-                          regInfo.status === 'open'
-                            ? 'bg-emerald-500 animate-pulse'
-                            : regInfo.status === 'upcoming'
-                            ? 'bg-amber-500'
-                            : 'bg-slate-400'
-                        }`} />
-                        <span>{regInfo.statusLabel}</span>
-                      </span>
-
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1A3668] dark:text-white">
-                        <Ticket className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                        <span>Registration / Ticket Period</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => openReminderModal(ev, 'registration')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
-                      >
-                        <Bell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>Remind Me (Tickets)</span>
-                      </button>
-
-                      {ev.registrationUrl && (
-                        <a
-                          href={ev.registrationUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white shadow-xs transition-all cursor-pointer ${
-                            regInfo.status === 'open'
-                              ? 'bg-emerald-600 hover:bg-emerald-700 active:scale-95'
-                              : regInfo.status === 'upcoming'
-                              ? 'bg-amber-600 hover:bg-amber-700'
-                              : 'bg-slate-700 hover:bg-slate-800'
-                          }`}
-                        >
-                          {resolveOfficialPlatformKey('', ev.registrationUrl) !== 'web' && (
-                            <SocialPlatformIcon platform="" url={ev.registrationUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
-                          )}
-                          <span>{regInfo.status === 'open' ? 'Register / Get Tickets Now' : 'Registration Link'}</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 text-xs font-bold text-[#1A3668] dark:text-slate-200">
-                    <div className="flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span>{formatRegistrationSchedule(ev, is12Hour)}</span>
-                    </div>
-
-                    {ev.registrationNotes && (
-                      <div className="text-[11px] font-semibold text-[#607494] dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 px-2.5 py-1 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
-                        📌 {ev.registrationNotes}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Registration Media Gallery (Seating charts, posters, guidelines) */}
-                  {ev.registrationMedias && ev.registrationMedias.length > 0 && (
-                    <div className="mt-3 pt-2.5 border-t border-emerald-200/60 dark:border-emerald-800/60 flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 overflow-x-auto py-1">
-                        <span className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200 shrink-0">
-                          🎟️ Seating Plan & Registration Media:
-                        </span>
-                        {ev.registrationMedias.map((mUrl, mIdx) => (
-                          <img
-                            key={mIdx}
-                            src={mUrl}
-                            alt={`Registration Media ${mIdx + 1}`}
-                            onClick={() => setEnlargedPhoto({ url: mUrl, title: `${ev.title} - Registration Media ${mIdx + 1}`, photos: ev.registrationMedias!, currentIndex: mIdx })}
-                            className="w-12 h-12 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700 cursor-pointer shadow-2xs hover:scale-105 transition-transform"
-                          />
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setEnlargedPhoto({ url: ev.registrationMedias![0], title: `${ev.title} - Registration Media (1/${ev.registrationMedias!.length})`, photos: ev.registrationMedias!, currentIndex: 0 })}
-                        className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer ml-auto"
-                      >
-                        View All {ev.registrationMedias.length} Media Photos &rarr;
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Purchasing / Top Spender Period Card */}
-              {purchasingInfo.hasPurchasing && (
-                <div
-                  className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
-                    purchasingInfo.status === 'open'
-                      ? 'bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/60 dark:via-orange-950/50 dark:to-purple-950/40 border-amber-300 dark:border-amber-700 ring-2 ring-amber-400/25'
-                      : purchasingInfo.status === 'upcoming'
-                      ? 'bg-gradient-to-br from-sky-50/90 to-indigo-50/70 dark:from-sky-950/50 dark:to-indigo-950/40 border-sky-300 dark:border-sky-700'
-                      : 'bg-slate-50/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700'
-                  }`}
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider border shadow-2xs ${purchasingInfo.badgeBg} ${purchasingInfo.badgeText} ${purchasingInfo.badgeBorder}`}>
-                        <span className={`w-2 h-2 rounded-full ${
-                          purchasingInfo.status === 'open'
-                            ? 'bg-amber-500 animate-pulse'
-                            : purchasingInfo.status === 'upcoming'
-                            ? 'bg-sky-500'
-                            : 'bg-slate-400'
-                        }`} />
-                        <span>{purchasingInfo.statusLabel}</span>
-                      </span>
-
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1A3668] dark:text-white">
-                        <ShoppingBag className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                        <span>Purchasing / Top Spender Period</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => openReminderModal(ev, 'purchasing')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
-                      >
-                        <Bell className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                        <span>Remind Me (Purchasing Deadline)</span>
-                      </button>
-
-                      {ev.purchasingUrl && (
-                        <a
-                          href={ev.purchasingUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 active:scale-95 shadow-xs transition-all cursor-pointer"
-                        >
-                          {resolveOfficialPlatformKey('', ev.purchasingUrl) !== 'web' && (
-                            <SocialPlatformIcon platform="" url={ev.purchasingUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
-                          )}
-                          <span>Shop / Join Campaign</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 text-xs font-bold text-[#1A3668] dark:text-slate-200">
-                    <div className="flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                      <span>{formatPurchasingSchedule(ev, is12Hour)}</span>
-                    </div>
-
-                    {ev.purchasingNotes && (
-                      <div className="text-[11px] font-semibold text-amber-950 dark:text-amber-200 bg-white/80 dark:bg-slate-800/80 px-2.5 py-1 rounded-lg border border-amber-200/60 dark:border-amber-700/60">
-                        🛍️ {ev.purchasingNotes}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Purchasing & Top Spender Media Photos Gallery */}
-                  {ev.purchasingMedias && ev.purchasingMedias.length > 0 && (
-                    <div className="mt-3 pt-2.5 border-t border-amber-200/60 dark:border-amber-800/60 flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 overflow-x-auto py-1">
-                        <span className="text-[11px] font-bold text-amber-950 dark:text-amber-200 shrink-0">
-                          📷 Top Spender Promo & Rewards:
-                        </span>
-                        {ev.purchasingMedias.map((mUrl, mIdx) => (
-                          <img
-                            key={mIdx}
-                            src={mUrl}
-                            alt={`Top Spender Media ${mIdx + 1}`}
-                            onClick={() => setEnlargedPhoto({ url: mUrl, title: `${ev.title} - Top Spender Media ${mIdx + 1}`, photos: ev.purchasingMedias!, currentIndex: mIdx })}
-                            className="w-12 h-12 object-cover rounded-lg border border-amber-300 dark:border-amber-700 cursor-pointer shadow-2xs hover:scale-105 transition-transform"
-                          />
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setEnlargedPhoto({ url: ev.purchasingMedias![0], title: `${ev.title} - Top Spender & Promo Media (1/${ev.purchasingMedias!.length})`, photos: ev.purchasingMedias!, currentIndex: 0 })}
-                        className="text-[11px] font-bold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer ml-auto"
-                      >
-                        View All {ev.purchasingMedias.length} Media Photos &rarr;
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Winner Announcement Card */}
-              {winnerInfo.hasWinner && (
-                <div
-                  className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
-                    winnerInfo.status === 'today'
-                      ? 'bg-gradient-to-br from-yellow-50/95 via-amber-50/80 to-emerald-50/70 dark:from-yellow-950/60 dark:via-amber-950/50 dark:to-emerald-950/40 border-yellow-400 dark:border-yellow-600 ring-2 ring-yellow-400/30'
-                      : winnerInfo.status === 'upcoming'
-                      ? 'bg-gradient-to-br from-yellow-50/80 to-amber-50/60 dark:from-yellow-950/40 dark:to-amber-950/30 border-yellow-300 dark:border-yellow-700'
-                      : 'bg-slate-50/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700'
-                  }`}
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider border shadow-2xs ${winnerInfo.badgeBg} ${winnerInfo.badgeText} ${winnerInfo.badgeBorder}`}>
-                        <span className={`w-2 h-2 rounded-full ${
-                          winnerInfo.status === 'today'
-                            ? 'bg-yellow-500 animate-pulse'
-                            : winnerInfo.status === 'upcoming'
-                            ? 'bg-amber-400'
-                            : 'bg-slate-400'
-                        }`} />
-                        <span>{winnerInfo.statusLabel}</span>
-                      </span>
-
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1A3668] dark:text-white">
-                        <Trophy className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
-                        <span>Winner Announcement Date</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => openReminderModal(ev, 'winner')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-yellow-900 dark:text-yellow-200 border border-yellow-300 dark:border-yellow-700 hover:bg-yellow-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
-                      >
-                        <Bell className="w-3.5 h-3.5 text-yellow-600 dark:text-yellow-400" />
-                        <span>Remind Me (Winner Reveal)</span>
-                      </button>
-
-                      {ev.winnerAnnouncementUrl && (
-                        <a
-                          href={ev.winnerAnnouncementUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white bg-yellow-600 hover:bg-yellow-700 active:scale-95 shadow-xs transition-all cursor-pointer"
-                        >
-                          {resolveOfficialPlatformKey('', ev.winnerAnnouncementUrl) !== 'web' && (
-                            <SocialPlatformIcon platform="" url={ev.winnerAnnouncementUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
-                          )}
-                          <span>Check Winners List</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 text-xs font-bold text-[#1A3668] dark:text-slate-200">
-                    <div className="flex items-center gap-1.5">
-                      <CalendarIcon className="w-3.5 h-3.5 text-yellow-600 dark:text-yellow-400 shrink-0" />
-                      <span>{formatWinnerAnnouncementSchedule(ev, is12Hour)}</span>
-                    </div>
-
-                    {ev.winnerAnnouncementNotes && (
-                      <div className="text-[11px] font-semibold text-yellow-950 dark:text-yellow-200 bg-white/80 dark:bg-slate-800/80 px-2.5 py-1 rounded-lg border border-yellow-200/60 dark:border-yellow-700/60">
-                        🏆 {ev.winnerAnnouncementNotes}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Winner Announcement Media Gallery */}
-                  {ev.winnerAnnouncementMedias && ev.winnerAnnouncementMedias.length > 0 && (
-                    <div className="mt-3 pt-2.5 border-t border-yellow-200/60 dark:border-yellow-800/60 flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 overflow-x-auto py-1">
-                        <span className="text-[11px] font-bold text-yellow-950 dark:text-yellow-200 shrink-0">
-                          🏆 Winner List & Graphics:
-                        </span>
-                        {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
-                          <img
-                            key={mIdx}
-                            src={mUrl}
-                            alt={`Winner Media ${mIdx + 1}`}
-                            onClick={() => setEnlargedPhoto({ url: mUrl, title: `${ev.title} - Winner Media ${mIdx + 1}`, photos: ev.winnerAnnouncementMedias!, currentIndex: mIdx })}
-                            className="w-12 h-12 object-cover rounded-lg border border-yellow-300 dark:border-yellow-700 cursor-pointer shadow-2xs hover:scale-105 transition-transform"
-                          />
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setEnlargedPhoto({ url: ev.winnerAnnouncementMedias![0], title: `${ev.title} - Winner Announcement Media (1/${ev.winnerAnnouncementMedias!.length})`, photos: ev.winnerAnnouncementMedias!, currentIndex: 0 })}
-                        className="text-[11px] font-bold text-yellow-700 dark:text-yellow-300 hover:underline cursor-pointer ml-auto"
-                      >
-                        View All {ev.winnerAnnouncementMedias.length} Media Photos &rarr;
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Description & Translation for International Fans */}
-              {ev.description && (() => {
+              {/* About Event Description FIRST, followed by Registration, Purchasing / Top Spender & Winner Cards (all sharing translation state) */}
+              {(() => {
                 const isTranslating = translatingEventId === ev.id;
-                const currentChecksum = computeTextChecksum(ev.description);
+                const currentChecksum = computeEventTranslationChecksum(ev);
                 const eventCache = translationsCache[ev.id];
-                const isCacheValid = eventCache && eventCache._sourceChecksum === currentChecksum;
-                const rawCached = isCacheValid ? eventCache?.[preferredTranslationLang] : undefined;
-                const cachedTranslation =
-                  rawCached &&
-                  !rawCached.includes('QUERY LENGTH LIMIT') &&
-                  !rawCached.startsWith('MYMEMORY WARNING')
-                    ? rawCached
-                    : undefined;
-                const isShowingTranslated = Boolean(activeTranslationViews[ev.id] && cachedTranslation);
-                const currentDisplayDescription = isShowingTranslated ? cachedTranslation : ev.description;
+                const isCacheValid = Boolean(eventCache && eventCache._sourceChecksum === currentChecksum);
+
+                const rawCachedDesc = isCacheValid ? eventCache?.[preferredTranslationLang] : undefined;
+                const cachedDescription = isValidCachedTranslationText(rawCachedDesc) ? rawCachedDesc : undefined;
+
+                const rawCachedReg = isCacheValid ? eventCache?.[`${preferredTranslationLang}__registration`] : undefined;
+                const cachedRegNotes = isValidCachedTranslationText(rawCachedReg) ? rawCachedReg : undefined;
+
+                const rawCachedPurchasing = isCacheValid ? eventCache?.[`${preferredTranslationLang}__purchasing`] : undefined;
+                const cachedPurchasingNotes = isValidCachedTranslationText(rawCachedPurchasing) ? rawCachedPurchasing : undefined;
+
+                const rawCachedWinner = isCacheValid ? eventCache?.[`${preferredTranslationLang}__winner`] : undefined;
+                const cachedWinnerNotes = isValidCachedTranslationText(rawCachedWinner) ? rawCachedWinner : undefined;
+
+                const hasAllRequiredTranslations = Boolean(
+                  isCacheValid &&
+                  (!(ev.description || '').trim() || cachedDescription) &&
+                  (!(ev.registrationNotes || '').trim() || cachedRegNotes) &&
+                  (!(ev.purchasingNotes || '').trim() || cachedPurchasingNotes) &&
+                  (!(ev.winnerAnnouncementNotes || '').trim() || cachedWinnerNotes)
+                );
+                const hasAnyCachedTranslation = Boolean(cachedDescription || cachedRegNotes || cachedPurchasingNotes || cachedWinnerNotes);
+                const hasAnyTranslatableText = Boolean(
+                  (ev.description || '').trim() ||
+                  (ev.registrationNotes || '').trim() ||
+                  (ev.purchasingNotes || '').trim() ||
+                  (ev.winnerAnnouncementNotes || '').trim()
+                );
+
+                const isShowingTranslated = Boolean(activeTranslationViews[ev.id] && hasAnyCachedTranslation);
+                const currentDisplayDescription = isShowingTranslated && cachedDescription ? cachedDescription : ev.description;
+                const currentDisplayRegNotes = isShowingTranslated && cachedRegNotes ? cachedRegNotes : ev.registrationNotes;
+                const currentDisplayPurchasingNotes = isShowingTranslated && cachedPurchasingNotes ? cachedPurchasingNotes : ev.purchasingNotes;
+                const currentDisplayWinnerNotes = isShowingTranslated && cachedWinnerNotes ? cachedWinnerNotes : ev.winnerAnnouncementNotes;
                 const currentLangObj = TRANSLATION_LANGUAGES.find((l) => l.code === preferredTranslationLang);
 
                 const isLongDescription = (currentDisplayDescription || '').length > 280 || (currentDisplayDescription || '').split('\n').length > 5;
                 const isExpanded = Boolean(expandedDescriptions[ev.id]);
 
-                return (
-                  <div className="flex flex-col gap-1.5 flex-1">
-                    <div className="flex items-center justify-between gap-2 px-1 flex-wrap">
-                      <div className="flex items-center gap-1.5">
-                        <span className="block text-xs font-bold text-[#475569] dark:text-slate-400">
-                          About Event
-                        </span>
-                        {isShowingTranslated && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                            <span>{currentLangObj?.flag}</span>
-                            <span>{currentLangObj?.name}</span>
-                          </span>
-                        )}
-                      </div>
+                const regNoteKey = `${ev.id}__reg`;
+                const isLongRegNotes = (currentDisplayRegNotes || '').length > 220 || (currentDisplayRegNotes || '').split('\n').length > 4;
+                const isRegNotesExpanded = Boolean(expandedPeriodNotes[regNoteKey]);
 
-                      {/* Translation & View Controls Toolbar */}
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {/* Target Language Dropdown */}
-                        <div className="relative inline-flex items-center">
-                          <select
-                            value={preferredTranslationLang}
-                            onChange={(e) => {
-                              const newLang = e.target.value;
-                              handleSelectTranslationLang(newLang);
-                              if (activeTranslationViews[ev.id]) {
-                                handleTranslateEventDescription(ev.id, ev.description || '', newLang);
-                              }
-                            }}
-                            className="text-[11px] font-bold pl-2 pr-6 py-1 rounded-lg bg-white/95 dark:bg-slate-800 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-purple-400 appearance-none"
-                            title="Choose target language for translation"
-                          >
-                            {TRANSLATION_LANGUAGES.map((lang) => (
-                              <option key={lang.code} value={lang.code} className="dark:bg-slate-800 text-slate-800 dark:text-slate-200">
-                                {lang.flag} {lang.name}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
-                        </div>
+                const purchasingNoteKey = `${ev.id}__purchasing`;
+                const isLongPurchasingNotes = (currentDisplayPurchasingNotes || '').length > 220 || (currentDisplayPurchasingNotes || '').split('\n').length > 4;
+                const isPurchasingNotesExpanded = Boolean(expandedPeriodNotes[purchasingNoteKey]);
 
-                        {/* Translate / Toggle Button */}
-                        {cachedTranslation ? (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              onClick={() => handleToggleTranslationView(ev.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 transition-colors cursor-pointer"
-                              title={isShowingTranslated ? "View original notice text" : `Show ${currentLangObj?.name} translation`}
-                            >
-                              <Languages className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                              <span>{isShowingTranslated ? 'Show Original' : 'Show Translation'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', preferredTranslationLang, true)}
-                              disabled={isTranslating}
-                              className="p-1 rounded-lg bg-white/95 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-                              title="Re-translate / Refresh translation to fetch updated text and links"
-                            >
-                              <RotateCcw className={`w-3.5 h-3.5 ${isTranslating ? 'animate-spin text-purple-600' : ''}`} />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => handleTranslateEventDescription(ev.id, ev.description || '')}
-                            disabled={isTranslating}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                            title={`Translate description to ${currentLangObj?.name || 'selected language'}`}
-                          >
-                            {isTranslating ? (
-                              <>
-                                <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                <span>Translating...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Languages className="w-3.5 h-3.5" />
-                                <span>Translate</span>
-                              </>
-                            )}
-                          </button>
-                        )}
+                const winnerNoteKey = `${ev.id}__winner`;
+                const isLongWinnerNotes = (currentDisplayWinnerNotes || '').length > 220 || (currentDisplayWinnerNotes || '').split('\n').length > 4;
+                const isWinnerNotesExpanded = Boolean(expandedPeriodNotes[winnerNoteKey]);
 
-                        {/* Copy Description Button */}
-                        <button
-                          onClick={() => handleCopyTranslatedDescription(ev.id, currentDisplayDescription || '')}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-white/95 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
-                          title="Copy text"
-                        >
-                          {copiedTranslationId === ev.id ? (
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                        </button>
+                const openExtendedReader = (section: 'description' | 'registration' | 'purchasing' | 'winner' = 'description') => {
+                  setDescriptionModalSection(section);
+                  setDescriptionModalEvent(ev);
+                };
 
-                        {/* Extended View Button */}
-                        <button
-                          type="button"
-                          onClick={() => setDescriptionModalEvent(ev)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/95 dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-slate-700 text-purple-700 dark:text-purple-300 border border-purple-200/80 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-                          title="Open full extended reader view"
-                        >
-                          <Maximize2 className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                          <span>Extended View</span>
-                        </button>
-                      </div>
+                const translationToolbar = (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {/* Target Language Dropdown */}
+                    <div className="relative inline-flex items-center">
+                      <select
+                        value={preferredTranslationLang}
+                        onChange={(e) => {
+                          const newLang = e.target.value;
+                          handleSelectTranslationLang(newLang);
+                          if (activeTranslationViews[ev.id]) {
+                            handleTranslateEventDescription(ev.id, ev.description || '', newLang, false, ev);
+                          }
+                        }}
+                        className="text-[11px] font-bold pl-2 pr-6 py-1 rounded-lg bg-white/95 dark:bg-slate-800 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-purple-400 appearance-none"
+                        title="Choose target language for translation"
+                      >
+                        {TRANSLATION_LANGUAGES.map((lang) => (
+                          <option key={lang.code} value={lang.code} className="dark:bg-slate-800 text-slate-800 dark:text-slate-200">
+                            {lang.flag} {lang.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
                     </div>
 
-                    <div className="bg-slate-50/90 dark:bg-slate-800/90 rounded-[24px] p-5 shadow-2xs border border-slate-200/80 dark:border-slate-700/80 text-xs sm:text-[13.5px] font-medium text-[#334155] dark:text-slate-200 leading-relaxed whitespace-pre-wrap flex-1 flex flex-col justify-between">
-                      {isLongDescription && !isExpanded ? (
-                        <div className="relative">
-                          <div className="max-h-48 overflow-hidden">
-                            {renderDescriptionTextWithLinks(currentDisplayDescription)}
+                    {/* Translate / Toggle Button */}
+                    {hasAllRequiredTranslations ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          onClick={() => handleToggleTranslationView(ev.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 transition-colors cursor-pointer"
+                          title={isShowingTranslated ? 'View original notice text' : `Show ${currentLangObj?.name} translation`}
+                        >
+                          <Languages className="w-3 h-3 text-purple-600 dark:text-purple-400" />
+                          <span>{isShowingTranslated ? 'Show Original' : 'Show Translation'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', preferredTranslationLang, true, ev)}
+                          disabled={isTranslating}
+                          className="p-1 rounded-lg bg-white/95 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+                          title="Re-translate / Refresh translation to fetch updated text and rules"
+                        >
+                          <RotateCcw className={`w-3.5 h-3.5 ${isTranslating ? 'animate-spin text-purple-600' : ''}`} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', undefined, false, ev)}
+                        disabled={isTranslating}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                        title={`Translate event details & rules to ${currentLangObj?.name || 'selected language'}`}
+                      >
+                        {isTranslating ? (
+                          <>
+                            <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                            <span>Translating...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Languages className="w-3.5 h-3.5" />
+                            <span>Translate</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {/* Copy Description Button */}
+                    {ev.description && (
+                      <button
+                        onClick={() => handleCopyTranslatedDescription(ev.id, currentDisplayDescription || '')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-white/95 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                        title="Copy text"
+                      >
+                        {copiedTranslationId === ev.id ? (
+                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    )}
+
+                    {/* Extended View Button */}
+                    <button
+                      type="button"
+                      onClick={() => openExtendedReader('description')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/95 dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-slate-700 text-purple-700 dark:text-purple-300 border border-purple-200/80 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+                      title="Open full extended reader view"
+                    >
+                      <Maximize2 className="w-3 h-3 text-purple-600 dark:text-purple-400" />
+                      <span>Extended View</span>
+                    </button>
+                  </div>
+                );
+
+                return (
+                  <>
+                    {/* 1. About Event (Description) */}
+                    {ev.description ? (
+                      <div className="flex flex-col gap-1.5 flex-1">
+                        <div className="flex items-center justify-between gap-2 px-1 flex-wrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="block text-xs font-bold text-[#475569] dark:text-slate-400">
+                              About Event
+                            </span>
+                            {isShowingTranslated && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                                <span>{currentLangObj?.flag}</span>
+                                <span>{currentLangObj?.name}</span>
+                              </span>
+                            )}
                           </div>
-                          <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-slate-50 via-slate-50/90 to-transparent dark:from-slate-800 dark:via-slate-800/90 flex items-end justify-between pt-6 px-1">
-                            <button
-                              type="button"
-                              onClick={() => setExpandedDescriptions((prev) => ({ ...prev, [ev.id]: true }))}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold text-purple-700 dark:text-purple-300 bg-white dark:bg-slate-700 border border-purple-200 dark:border-purple-800 shadow-xs hover:bg-purple-50 dark:hover:bg-purple-950/60 cursor-pointer transition-all"
-                            >
-                              <ChevronDown className="w-3.5 h-3.5" />
-                              <span>Show Full Description</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDescriptionModalEvent(ev)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-xs cursor-pointer transition-all"
-                              title="Open full distraction-free announcement reader"
-                            >
-                              <Maximize2 className="w-3.5 h-3.5" />
-                              <span>Extended View</span>
-                            </button>
-                          </div>
+                          {translationToolbar}
                         </div>
-                      ) : (
-                        <div>
-                          <div>{renderDescriptionTextWithLinks(currentDisplayDescription)}</div>
-                          {isLongDescription && isExpanded && (
-                            <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-700/60 flex items-center justify-between">
+
+                        <div className="bg-slate-50/90 dark:bg-slate-800/90 rounded-[24px] p-5 shadow-2xs border border-slate-200/80 dark:border-slate-700/80 text-xs sm:text-[13.5px] font-medium text-[#334155] dark:text-slate-200 leading-relaxed whitespace-pre-wrap flex-1 flex flex-col justify-between">
+                          {isLongDescription && !isExpanded ? (
+                            <div className="relative">
+                              <div className="max-h-48 overflow-hidden">
+                                {renderDescriptionTextWithLinks(currentDisplayDescription)}
+                              </div>
+                              <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-slate-50 via-slate-50/90 to-transparent dark:from-slate-800 dark:via-slate-800/90 flex items-end justify-between pt-6 px-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedDescriptions((prev) => ({ ...prev, [ev.id]: true }))}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold text-purple-700 dark:text-purple-300 bg-white dark:bg-slate-700 border border-purple-200 dark:border-purple-800 shadow-xs hover:bg-purple-50 dark:hover:bg-purple-950/60 cursor-pointer transition-all"
+                                >
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                  <span>Show Full Description</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openExtendedReader('description')}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-xs cursor-pointer transition-all"
+                                  title="Open full distraction-free announcement reader"
+                                >
+                                  <Maximize2 className="w-3.5 h-3.5" />
+                                  <span>Extended View</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <div>{renderDescriptionTextWithLinks(currentDisplayDescription)}</div>
+                              {isLongDescription && isExpanded && (
+                                <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-700/60 flex items-center justify-between">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedDescriptions((prev) => ({ ...prev, [ev.id]: false }))}
+                                    className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                  >
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                    <span>Show Less</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openExtendedReader('description')}
+                                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 border border-purple-200 dark:border-purple-800 cursor-pointer"
+                                  >
+                                    <Maximize2 className="w-3.5 h-3.5" />
+                                    <span>Extended Reader</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Footer hint if translated */}
+                          {isShowingTranslated && cachedDescription && (
+                            <div className="mt-3 pt-2.5 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
+                              <span className="flex items-center gap-1">
+                                <Sparkles className="w-3 h-3 text-purple-500" />
+                                <span>AI Translation ({currentLangObj?.name})</span>
+                              </span>
                               <button
-                                type="button"
-                                onClick={() => setExpandedDescriptions((prev) => ({ ...prev, [ev.id]: false }))}
-                                className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                onClick={() => handleToggleTranslationView(ev.id)}
+                                className="underline hover:text-purple-900 dark:hover:text-purple-200 cursor-pointer"
                               >
-                                <ChevronUp className="w-3.5 h-3.5" />
-                                <span>Show Less</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDescriptionModalEvent(ev)}
-                                className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 border border-purple-200 dark:border-purple-800 cursor-pointer"
-                              >
-                                <Maximize2 className="w-3.5 h-3.5" />
-                                <span>Extended Reader</span>
+                                View original text
                               </button>
                             </div>
                           )}
                         </div>
-                      )}
-
-                      {/* Footer hint if translated */}
-                      {isShowingTranslated && (
-                        <div className="mt-3 pt-2.5 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
-                          <span className="flex items-center gap-1">
-                            <Sparkles className="w-3 h-3 text-purple-500" />
-                            <span>AI Translation ({currentLangObj?.name})</span>
+                      </div>
+                    ) : hasAnyTranslatableText ? (
+                      <div className="flex items-center justify-between gap-2 px-1 flex-wrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="block text-xs font-bold text-[#475569] dark:text-slate-400">
+                            Rules & Instructions Translation
                           </span>
-                          <button
-                            onClick={() => handleToggleTranslationView(ev.id)}
-                            className="underline hover:text-purple-900 dark:hover:text-purple-200 cursor-pointer"
-                          >
-                            View original text
-                          </button>
+                          {isShowingTranslated && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                              <span>{currentLangObj?.flag}</span>
+                              <span>{currentLangObj?.name}</span>
+                            </span>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  </div>
+                        {translationToolbar}
+                      </div>
+                    ) : null}
+
+                    {/* 2. Registration / Ticket Period Card */}
+                    {regInfo.hasReg && (
+                      <div
+                        className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
+                          regInfo.status === 'open'
+                            ? 'bg-gradient-to-br from-emerald-50/90 to-teal-50/70 dark:from-emerald-950/50 dark:to-teal-950/40 border-emerald-300/80 dark:border-emerald-700'
+                            : regInfo.status === 'upcoming'
+                            ? 'bg-gradient-to-br from-amber-50/90 to-yellow-50/70 dark:from-amber-950/50 dark:to-yellow-950/40 border-amber-300/80 dark:border-amber-700'
+                            : 'bg-slate-50/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider border shadow-2xs ${regInfo.badgeBg} ${regInfo.badgeText} ${regInfo.badgeBorder}`}>
+                              <span className={`w-2 h-2 rounded-full ${
+                                regInfo.status === 'open'
+                                  ? 'bg-emerald-500 animate-pulse'
+                                  : regInfo.status === 'upcoming'
+                                  ? 'bg-amber-500'
+                                  : 'bg-slate-400'
+                              }`} />
+                              <span>{regInfo.statusLabel}</span>
+                            </span>
+
+                            <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1A3668] dark:text-white">
+                              <Ticket className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                              <span>Registration / Ticket Period</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => openReminderModal(ev, 'registration')}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
+                            >
+                              <Bell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                              <span>Remind Me (Tickets)</span>
+                            </button>
+
+                            {ev.registrationUrl && (
+                              <a
+                                href={ev.registrationUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white shadow-xs transition-all cursor-pointer ${
+                                  regInfo.status === 'open'
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 active:scale-95'
+                                    : regInfo.status === 'upcoming'
+                                    ? 'bg-amber-600 hover:bg-amber-700'
+                                    : 'bg-slate-700 hover:bg-slate-800'
+                                }`}
+                              >
+                                {resolveOfficialPlatformKey('', ev.registrationUrl) !== 'web' && (
+                                  <SocialPlatformIcon platform="" url={ev.registrationUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
+                                )}
+                                <span>{regInfo.status === 'open' ? 'Register / Get Tickets Now' : 'Registration Link'}</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-2.5 text-xs font-bold text-[#1A3668] dark:text-slate-200">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5">
+                              <Clock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <span>{formatRegistrationSchedule(ev, is12Hour)}</span>
+                            </div>
+                            {currentDisplayRegNotes && (
+                              <button
+                                type="button"
+                                onClick={() => openExtendedReader('registration')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/90 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 text-emerald-800 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-700/80 shadow-2xs transition-colors cursor-pointer"
+                                title="Read registration instructions in Extended View"
+                              >
+                                <Maximize2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                <span>Extended View</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {currentDisplayRegNotes && (
+                            <div className="text-xs font-medium text-[#334155] dark:text-slate-200 bg-white/85 dark:bg-slate-800/85 p-3.5 rounded-2xl border border-emerald-200/70 dark:border-emerald-700/60 leading-relaxed whitespace-pre-wrap">
+                              {isLongRegNotes && !isRegNotesExpanded ? (
+                                <div className="relative">
+                                  <div className="max-h-40 overflow-hidden">
+                                    <span>📌 </span>
+                                    {renderDescriptionTextWithLinks(currentDisplayRegNotes)}
+                                  </div>
+                                  <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-white via-white/90 to-transparent dark:from-slate-800 dark:via-slate-800/90 flex items-end justify-between pt-4">
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedPeriodNotes((prev) => ({ ...prev, [regNoteKey]: true }))}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold text-emerald-800 dark:text-emerald-300 bg-white dark:bg-slate-700 border border-emerald-300 dark:border-emerald-700 shadow-xs hover:bg-emerald-50 dark:hover:bg-emerald-950/60 cursor-pointer transition-all"
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                      <span>Show More</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openExtendedReader('registration')}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs cursor-pointer transition-all"
+                                    >
+                                      <Maximize2 className="w-3 h-3" />
+                                      <span>Extended View</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <div>
+                                    <span>📌 </span>
+                                    {renderDescriptionTextWithLinks(currentDisplayRegNotes)}
+                                  </div>
+                                  {isLongRegNotes && isRegNotesExpanded && (
+                                    <div className="mt-3 pt-2.5 border-t border-emerald-100 dark:border-slate-700/60 flex items-center justify-between">
+                                      <button
+                                        type="button"
+                                        onClick={() => setExpandedPeriodNotes((prev) => ({ ...prev, [regNoteKey]: false }))}
+                                        className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                      >
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                        <span>Show Less</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openExtendedReader('registration')}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800 cursor-pointer"
+                                      >
+                                        <Maximize2 className="w-3 h-3" />
+                                        <span>Extended Reader</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {isShowingTranslated && cachedRegNotes && (
+                                <div className="mt-2.5 pt-2 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
+                                  <span className="flex items-center gap-1">
+                                    <Sparkles className="w-3 h-3 text-purple-500" />
+                                    <span>AI Translation ({currentLangObj?.name})</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleTranslationView(ev.id)}
+                                    className="underline hover:text-purple-900 dark:hover:text-purple-200 cursor-pointer"
+                                  >
+                                    View original text
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Registration Media Gallery (Seating charts, posters, guidelines) */}
+                        {ev.registrationMedias && ev.registrationMedias.length > 0 && (
+                          <div className="mt-3 pt-2.5 border-t border-emerald-200/60 dark:border-emerald-800/60 flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 overflow-x-auto py-1">
+                              <span className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200 shrink-0">
+                                🎟️ Seating Plan & Registration Media:
+                              </span>
+                              {ev.registrationMedias.map((mUrl, mIdx) => (
+                                <img
+                                  key={mIdx}
+                                  src={mUrl}
+                                  alt={`Registration Media ${mIdx + 1}`}
+                                  onClick={() => setEnlargedPhoto({ url: mUrl, title: `${ev.title} - Registration Media ${mIdx + 1}`, photos: ev.registrationMedias!, currentIndex: mIdx })}
+                                  className="w-12 h-12 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700 cursor-pointer shadow-2xs hover:scale-105 transition-transform"
+                                />
+                              ))}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setEnlargedPhoto({ url: ev.registrationMedias![0], title: `${ev.title} - Registration Media (1/${ev.registrationMedias!.length})`, photos: ev.registrationMedias!, currentIndex: 0 })}
+                              className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer ml-auto"
+                            >
+                              View All {ev.registrationMedias.length} Media Photos &rarr;
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 3. Purchasing / Top Spender Period Card */}
+                    {purchasingInfo.hasPurchasing && (
+                      <div
+                        className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
+                          purchasingInfo.status === 'open'
+                            ? 'bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/60 dark:via-orange-950/50 dark:to-purple-950/40 border-amber-300 dark:border-amber-700 ring-2 ring-amber-400/25'
+                            : purchasingInfo.status === 'upcoming'
+                            ? 'bg-gradient-to-br from-sky-50/90 to-indigo-50/70 dark:from-sky-950/50 dark:to-indigo-950/40 border-sky-300 dark:border-sky-700'
+                            : 'bg-slate-50/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider border shadow-2xs ${purchasingInfo.badgeBg} ${purchasingInfo.badgeText} ${purchasingInfo.badgeBorder}`}>
+                              <span className={`w-2 h-2 rounded-full ${
+                                purchasingInfo.status === 'open'
+                                  ? 'bg-amber-500 animate-pulse'
+                                  : purchasingInfo.status === 'upcoming'
+                                  ? 'bg-sky-500'
+                                  : 'bg-slate-400'
+                              }`} />
+                              <span>{purchasingInfo.statusLabel}</span>
+                            </span>
+
+                            <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1A3668] dark:text-white">
+                              <ShoppingBag className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                              <span>Purchasing / Top Spender Period</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => openReminderModal(ev, 'purchasing')}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
+                            >
+                              <Bell className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                              <span>Remind Me (Purchasing Deadline)</span>
+                            </button>
+
+                            {ev.purchasingUrl && (
+                              <a
+                                href={ev.purchasingUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 active:scale-95 shadow-xs transition-all cursor-pointer"
+                              >
+                                {resolveOfficialPlatformKey('', ev.purchasingUrl) !== 'web' && (
+                                  <SocialPlatformIcon platform="" url={ev.purchasingUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
+                                )}
+                                <span>Shop / Join Campaign</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-2.5 text-xs font-bold text-[#1A3668] dark:text-slate-200">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5">
+                              <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span>{formatPurchasingSchedule(ev, is12Hour)}</span>
+                            </div>
+                            {currentDisplayPurchasingNotes && (
+                              <button
+                                type="button"
+                                onClick={() => openExtendedReader('purchasing')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/90 dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 text-amber-900 dark:text-amber-300 border border-amber-200/80 dark:border-amber-700/80 shadow-2xs transition-colors cursor-pointer"
+                                title="Read purchasing rules & instructions in Extended View"
+                              >
+                                <Maximize2 className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                                <span>Extended View</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {currentDisplayPurchasingNotes && (
+                            <div className="text-xs font-medium text-amber-950 dark:text-amber-100 bg-white/85 dark:bg-slate-800/85 p-3.5 rounded-2xl border border-amber-200/70 dark:border-amber-700/60 leading-relaxed whitespace-pre-wrap">
+                              {isLongPurchasingNotes && !isPurchasingNotesExpanded ? (
+                                <div className="relative">
+                                  <div className="max-h-40 overflow-hidden">
+                                    <span>🛍️ </span>
+                                    {renderDescriptionTextWithLinks(currentDisplayPurchasingNotes)}
+                                  </div>
+                                  <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-white via-white/90 to-transparent dark:from-slate-800 dark:via-slate-800/90 flex items-end justify-between pt-4">
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedPeriodNotes((prev) => ({ ...prev, [purchasingNoteKey]: true }))}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold text-amber-900 dark:text-amber-200 bg-white dark:bg-slate-700 border border-amber-300 dark:border-amber-700 shadow-xs hover:bg-amber-50 dark:hover:bg-amber-950/60 cursor-pointer transition-all"
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                      <span>Show More</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openExtendedReader('purchasing')}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold text-white bg-amber-600 hover:bg-amber-700 shadow-xs cursor-pointer transition-all"
+                                    >
+                                      <Maximize2 className="w-3 h-3" />
+                                      <span>Extended View</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <div>
+                                    <span>🛍️ </span>
+                                    {renderDescriptionTextWithLinks(currentDisplayPurchasingNotes)}
+                                  </div>
+                                  {isLongPurchasingNotes && isPurchasingNotesExpanded && (
+                                    <div className="mt-3 pt-2.5 border-t border-amber-100 dark:border-slate-700/60 flex items-center justify-between">
+                                      <button
+                                        type="button"
+                                        onClick={() => setExpandedPeriodNotes((prev) => ({ ...prev, [purchasingNoteKey]: false }))}
+                                        className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                      >
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                        <span>Show Less</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openExtendedReader('purchasing')}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 border border-amber-200 dark:border-amber-800 cursor-pointer"
+                                      >
+                                        <Maximize2 className="w-3 h-3" />
+                                        <span>Extended Reader</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {isShowingTranslated && cachedPurchasingNotes && (
+                                <div className="mt-2.5 pt-2 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
+                                  <span className="flex items-center gap-1">
+                                    <Sparkles className="w-3 h-3 text-purple-500" />
+                                    <span>AI Translation ({currentLangObj?.name})</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleTranslationView(ev.id)}
+                                    className="underline hover:text-purple-900 dark:hover:text-purple-200 cursor-pointer"
+                                  >
+                                    View original text
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Purchasing & Top Spender Media Photos Gallery */}
+                        {ev.purchasingMedias && ev.purchasingMedias.length > 0 && (
+                          <div className="mt-3 pt-2.5 border-t border-amber-200/60 dark:border-amber-800/60 flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 overflow-x-auto py-1">
+                              <span className="text-[11px] font-bold text-amber-950 dark:text-amber-200 shrink-0">
+                                📷 Top Spender Promo & Rewards:
+                              </span>
+                              {ev.purchasingMedias.map((mUrl, mIdx) => (
+                                <img
+                                  key={mIdx}
+                                  src={mUrl}
+                                  alt={`Top Spender Media ${mIdx + 1}`}
+                                  onClick={() => setEnlargedPhoto({ url: mUrl, title: `${ev.title} - Top Spender Media ${mIdx + 1}`, photos: ev.purchasingMedias!, currentIndex: mIdx })}
+                                  className="w-12 h-12 object-cover rounded-lg border border-amber-300 dark:border-amber-700 cursor-pointer shadow-2xs hover:scale-105 transition-transform"
+                                />
+                              ))}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setEnlargedPhoto({ url: ev.purchasingMedias![0], title: `${ev.title} - Top Spender & Promo Media (1/${ev.purchasingMedias!.length})`, photos: ev.purchasingMedias!, currentIndex: 0 })}
+                              className="text-[11px] font-bold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer ml-auto"
+                            >
+                              View All {ev.purchasingMedias.length} Media Photos &rarr;
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 4. Winner Announcement Card */}
+                    {winnerInfo.hasWinner && (
+                      <div
+                        className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
+                          winnerInfo.status === 'today'
+                            ? 'bg-gradient-to-br from-yellow-50/95 via-amber-50/80 to-emerald-50/70 dark:from-yellow-950/60 dark:via-amber-950/50 dark:to-emerald-950/40 border-yellow-400 dark:border-yellow-600 ring-2 ring-yellow-400/30'
+                            : winnerInfo.status === 'upcoming'
+                            ? 'bg-gradient-to-br from-yellow-50/80 to-amber-50/60 dark:from-yellow-950/40 dark:to-amber-950/30 border-yellow-300 dark:border-yellow-700'
+                            : 'bg-slate-50/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider border shadow-2xs ${winnerInfo.badgeBg} ${winnerInfo.badgeText} ${winnerInfo.badgeBorder}`}>
+                              <span className={`w-2 h-2 rounded-full ${
+                                winnerInfo.status === 'today'
+                                  ? 'bg-yellow-500 animate-pulse'
+                                  : winnerInfo.status === 'upcoming'
+                                  ? 'bg-amber-400'
+                                  : 'bg-slate-400'
+                              }`} />
+                              <span>{winnerInfo.statusLabel}</span>
+                            </span>
+
+                            <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1A3668] dark:text-white">
+                              <Trophy className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
+                              <span>Winner Announcement Date</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => openReminderModal(ev, 'winner')}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-yellow-900 dark:text-yellow-200 border border-yellow-300 dark:border-yellow-700 hover:bg-yellow-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
+                            >
+                              <Bell className="w-3.5 h-3.5 text-yellow-600 dark:text-yellow-400" />
+                              <span>Remind Me (Winner Reveal)</span>
+                            </button>
+
+                            {ev.winnerAnnouncementUrl && (
+                              <a
+                                href={ev.winnerAnnouncementUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white bg-yellow-600 hover:bg-yellow-700 active:scale-95 shadow-xs transition-all cursor-pointer"
+                              >
+                                {resolveOfficialPlatformKey('', ev.winnerAnnouncementUrl) !== 'web' && (
+                                  <SocialPlatformIcon platform="" url={ev.winnerAnnouncementUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
+                                )}
+                                <span>Check Winners List</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-2.5 text-xs font-bold text-[#1A3668] dark:text-slate-200">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5">
+                              <CalendarIcon className="w-3.5 h-3.5 text-yellow-600 dark:text-yellow-400 shrink-0" />
+                              <span>{formatWinnerAnnouncementSchedule(ev, is12Hour)}</span>
+                            </div>
+                            {currentDisplayWinnerNotes && (
+                              <button
+                                type="button"
+                                onClick={() => openExtendedReader('winner')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/90 dark:bg-slate-800 hover:bg-yellow-50 dark:hover:bg-slate-700 text-yellow-900 dark:text-yellow-300 border border-yellow-200/80 dark:border-yellow-700/80 shadow-2xs transition-colors cursor-pointer"
+                                title="Read winner guidelines in Extended View"
+                              >
+                                <Maximize2 className="w-3 h-3 text-yellow-600 dark:text-yellow-400" />
+                                <span>Extended View</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {currentDisplayWinnerNotes && (
+                            <div className="text-xs font-medium text-yellow-950 dark:text-yellow-100 bg-white/85 dark:bg-slate-800/85 p-3.5 rounded-2xl border border-yellow-200/70 dark:border-yellow-700/60 leading-relaxed whitespace-pre-wrap">
+                              {isLongWinnerNotes && !isWinnerNotesExpanded ? (
+                                <div className="relative">
+                                  <div className="max-h-40 overflow-hidden">
+                                    <span>🏆 </span>
+                                    {renderDescriptionTextWithLinks(currentDisplayWinnerNotes)}
+                                  </div>
+                                  <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-white via-white/90 to-transparent dark:from-slate-800 dark:via-slate-800/90 flex items-end justify-between pt-4">
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedPeriodNotes((prev) => ({ ...prev, [winnerNoteKey]: true }))}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold text-yellow-900 dark:text-yellow-200 bg-white dark:bg-slate-700 border border-yellow-300 dark:border-yellow-700 shadow-xs hover:bg-yellow-50 dark:hover:bg-yellow-950/60 cursor-pointer transition-all"
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                      <span>Show More</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openExtendedReader('winner')}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold text-white bg-yellow-600 hover:bg-yellow-700 shadow-xs cursor-pointer transition-all"
+                                    >
+                                      <Maximize2 className="w-3 h-3" />
+                                      <span>Extended View</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <div>
+                                    <span>🏆 </span>
+                                    {renderDescriptionTextWithLinks(currentDisplayWinnerNotes)}
+                                  </div>
+                                  {isLongWinnerNotes && isWinnerNotesExpanded && (
+                                    <div className="mt-3 pt-2.5 border-t border-yellow-100 dark:border-slate-700/60 flex items-center justify-between">
+                                      <button
+                                        type="button"
+                                        onClick={() => setExpandedPeriodNotes((prev) => ({ ...prev, [winnerNoteKey]: false }))}
+                                        className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                      >
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                        <span>Show Less</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openExtendedReader('winner')}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-yellow-900 dark:text-yellow-200 bg-yellow-50 dark:bg-yellow-950/60 hover:bg-yellow-100 border border-yellow-200 dark:border-yellow-800 cursor-pointer"
+                                      >
+                                        <Maximize2 className="w-3 h-3" />
+                                        <span>Extended Reader</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {isShowingTranslated && cachedWinnerNotes && (
+                                <div className="mt-2.5 pt-2 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
+                                  <span className="flex items-center gap-1">
+                                    <Sparkles className="w-3 h-3 text-purple-500" />
+                                    <span>AI Translation ({currentLangObj?.name})</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleTranslationView(ev.id)}
+                                    className="underline hover:text-purple-900 dark:hover:text-purple-200 cursor-pointer"
+                                  >
+                                    View original text
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Winner Announcement Media Gallery */}
+                        {ev.winnerAnnouncementMedias && ev.winnerAnnouncementMedias.length > 0 && (
+                          <div className="mt-3 pt-2.5 border-t border-yellow-200/60 dark:border-yellow-800/60 flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 overflow-x-auto py-1">
+                              <span className="text-[11px] font-bold text-yellow-950 dark:text-yellow-200 shrink-0">
+                                🏆 Winner List & Graphics:
+                              </span>
+                              {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
+                                <img
+                                  key={mIdx}
+                                  src={mUrl}
+                                  alt={`Winner Media ${mIdx + 1}`}
+                                  onClick={() => setEnlargedPhoto({ url: mUrl, title: `${ev.title} - Winner Media ${mIdx + 1}`, photos: ev.winnerAnnouncementMedias!, currentIndex: mIdx })}
+                                  className="w-12 h-12 object-cover rounded-lg border border-yellow-300 dark:border-yellow-700 cursor-pointer shadow-2xs hover:scale-105 transition-transform"
+                                />
+                              ))}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setEnlargedPhoto({ url: ev.winnerAnnouncementMedias![0], title: `${ev.title} - Winner Announcement Media (1/${ev.winnerAnnouncementMedias!.length})`, photos: ev.winnerAnnouncementMedias!, currentIndex: 0 })}
+                              className="text-[11px] font-bold text-yellow-700 dark:text-yellow-300 hover:underline cursor-pointer ml-auto"
+                            >
+                              View All {ev.winnerAnnouncementMedias.length} Media Photos &rarr;
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
                 );
               })()}
             </div>
@@ -9403,15 +9787,43 @@ export default function App() {
 
                     {/* Registration Instructions / Notes */}
                     <div>
-                      <label className="block text-[11px] font-bold text-emerald-900 dark:text-emerald-200 mb-1">
-                        Instructions / Guidelines (Optional)
-                      </label>
-                      <input
-                        type="text"
+                      <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                        <label className="block text-[11px] font-bold text-emerald-900 dark:text-emerald-200">
+                          Instructions / Guidelines (Optional)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-semibold text-emerald-800/80 dark:text-emerald-300/80">Box Size</span>
+                          <input
+                            type="range"
+                            min={88}
+                            max={420}
+                            step={16}
+                            value={notesEditorHeights.registration}
+                            onChange={(e) => setNotesEditorHeights((prev) => ({ ...prev, registration: Number(e.target.value) }))}
+                            className="w-20 h-1.5 accent-emerald-600 cursor-pointer"
+                            title="Slide to adjust editor height (or drag bottom-right corner)"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setNotesEditorHeights((prev) => ({ ...prev, registration: prev.registration > 200 ? 112 : 280 }))}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-emerald-800 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                          >
+                            {notesEditorHeights.registration > 200 ? 'Compact' : 'Expand'}
+                          </button>
+                        </div>
+                      </div>
+                      <textarea
                         value={formRegNotes}
                         onChange={(e) => setFormRegNotes(e.target.value)}
+                        onMouseUp={(e) => {
+                          const h = Math.round(e.currentTarget.offsetHeight);
+                          if (h >= 80 && Math.abs(h - notesEditorHeights.registration) > 4) {
+                            setNotesEditorHeights((prev) => ({ ...prev, registration: Math.min(520, h) }));
+                          }
+                        }}
+                        style={{ height: `${notesEditorHeights.registration}px` }}
                         placeholder="e.g. 1 entry per account, raffle results announced 2 days before event"
-                        className="w-full rounded-xl border border-emerald-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-emerald-500"
+                        className="w-full min-h-[88px] rounded-xl border border-emerald-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white leading-relaxed focus:outline-none focus:border-emerald-500 resize-y"
                       />
                     </div>
 
@@ -9629,15 +10041,43 @@ export default function App() {
 
                     {/* Top Spender Rules / Notes */}
                     <div>
-                      <label className="block text-[11px] font-bold text-amber-950 dark:text-amber-200 mb-1">
-                        Top Spender Rules & Instructions (Optional)
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                        <label className="block text-[11px] font-bold text-amber-950 dark:text-amber-200">
+                          Top Spender Rules & Instructions (Optional)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-semibold text-amber-900/80 dark:text-amber-300/80">Box Size</span>
+                          <input
+                            type="range"
+                            min={96}
+                            max={440}
+                            step={16}
+                            value={notesEditorHeights.purchasing}
+                            onChange={(e) => setNotesEditorHeights((prev) => ({ ...prev, purchasing: Number(e.target.value) }))}
+                            className="w-20 h-1.5 accent-amber-600 cursor-pointer"
+                            title="Slide to adjust editor height (or drag bottom-right corner)"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setNotesEditorHeights((prev) => ({ ...prev, purchasing: prev.purchasing > 220 ? 144 : 320 }))}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-amber-900 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700 hover:bg-amber-50 cursor-pointer"
+                          >
+                            {notesEditorHeights.purchasing > 220 ? 'Compact' : 'Expand'}
+                          </button>
+                        </div>
+                      </div>
                       <textarea
-                        rows={2}
                         value={formPurchasingNotes}
                         onChange={(e) => setFormPurchasingNotes(e.target.value)}
+                        onMouseUp={(e) => {
+                          const h = Math.round(e.currentTarget.offsetHeight);
+                          if (h >= 88 && Math.abs(h - notesEditorHeights.purchasing) > 4) {
+                            setNotesEditorHeights((prev) => ({ ...prev, purchasing: Math.min(540, h) }));
+                          }
+                        }}
+                        style={{ height: `${notesEditorHeights.purchasing}px` }}
                         placeholder="e.g. Top 10 Spenders get 1:1 photocard & front-row access. Keep receipts for verification."
-                        className="w-full rounded-xl border border-amber-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-amber-500 resize-none"
+                        className="w-full min-h-[96px] rounded-xl border border-amber-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white leading-relaxed focus:outline-none focus:border-amber-500 resize-y"
                       />
                     </div>
 
@@ -9821,15 +10261,43 @@ export default function App() {
 
                     {/* Winner Notes / Claim Rules */}
                     <div>
-                      <label className="block text-[11px] font-bold text-yellow-950 dark:text-yellow-200 mb-1">
-                        Winner Guidelines & Claim Rules (Optional)
-                      </label>
-                      <input
-                        type="text"
+                      <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                        <label className="block text-[11px] font-bold text-yellow-950 dark:text-yellow-200">
+                          Winner Guidelines & Claim Rules (Optional)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-semibold text-yellow-900/80 dark:text-yellow-300/80">Box Size</span>
+                          <input
+                            type="range"
+                            min={88}
+                            max={420}
+                            step={16}
+                            value={notesEditorHeights.winner}
+                            onChange={(e) => setNotesEditorHeights((prev) => ({ ...prev, winner: Number(e.target.value) }))}
+                            className="w-20 h-1.5 accent-yellow-600 cursor-pointer"
+                            title="Slide to adjust editor height (or drag bottom-right corner)"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setNotesEditorHeights((prev) => ({ ...prev, winner: prev.winner > 200 ? 112 : 280 }))}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-yellow-900 dark:text-yellow-300 border border-yellow-300/80 dark:border-yellow-700 hover:bg-yellow-50 cursor-pointer"
+                          >
+                            {notesEditorHeights.winner > 200 ? 'Compact' : 'Expand'}
+                          </button>
+                        </div>
+                      </div>
+                      <textarea
                         value={formWinnerAnnouncementNotes}
                         onChange={(e) => setFormWinnerAnnouncementNotes(e.target.value)}
+                        onMouseUp={(e) => {
+                          const h = Math.round(e.currentTarget.offsetHeight);
+                          if (h >= 80 && Math.abs(h - notesEditorHeights.winner) > 4) {
+                            setNotesEditorHeights((prev) => ({ ...prev, winner: Math.min(520, h) }));
+                          }
+                        }}
+                        style={{ height: `${notesEditorHeights.winner}px` }}
                         placeholder="e.g. Winners must confirm identification via DM within 48h to claim privileges"
-                        className="w-full rounded-xl border border-yellow-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-yellow-500"
+                        className="w-full min-h-[88px] rounded-xl border border-yellow-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white leading-relaxed focus:outline-none focus:border-yellow-500 resize-y"
                       />
                     </div>
 
@@ -14282,18 +14750,45 @@ export default function App() {
       {descriptionModalEvent && (() => {
         const ev = descriptionModalEvent;
         const isTranslating = translatingEventId === ev.id;
-        const currentChecksum = computeTextChecksum(ev.description);
+        const currentChecksum = computeEventTranslationChecksum(ev);
         const eventCache = translationsCache[ev.id];
-        const isCacheValid = eventCache && eventCache._sourceChecksum === currentChecksum;
-        const rawCached = isCacheValid ? eventCache?.[preferredTranslationLang] : undefined;
-        const cachedTranslation =
-          rawCached &&
-          !rawCached.includes('QUERY LENGTH LIMIT') &&
-          !rawCached.startsWith('MYMEMORY WARNING')
-            ? rawCached
-            : undefined;
-        const isShowingTranslated = Boolean(activeTranslationViews[ev.id] && cachedTranslation);
-        const currentDisplayDescription = isShowingTranslated ? cachedTranslation : ev.description;
+        const isCacheValid = Boolean(eventCache && eventCache._sourceChecksum === currentChecksum);
+
+        const rawCachedDesc = isCacheValid ? eventCache?.[preferredTranslationLang] : undefined;
+        const cachedDescription = isValidCachedTranslationText(rawCachedDesc) ? rawCachedDesc : undefined;
+
+        const rawCachedReg = isCacheValid ? eventCache?.[`${preferredTranslationLang}__registration`] : undefined;
+        const cachedRegNotes = isValidCachedTranslationText(rawCachedReg) ? rawCachedReg : undefined;
+
+        const rawCachedPurchasing = isCacheValid ? eventCache?.[`${preferredTranslationLang}__purchasing`] : undefined;
+        const cachedPurchasingNotes = isValidCachedTranslationText(rawCachedPurchasing) ? rawCachedPurchasing : undefined;
+
+        const rawCachedWinner = isCacheValid ? eventCache?.[`${preferredTranslationLang}__winner`] : undefined;
+        const cachedWinnerNotes = isValidCachedTranslationText(rawCachedWinner) ? rawCachedWinner : undefined;
+
+        const hasAllRequiredTranslations = Boolean(
+          isCacheValid &&
+          (!(ev.description || '').trim() || cachedDescription) &&
+          (!(ev.registrationNotes || '').trim() || cachedRegNotes) &&
+          (!(ev.purchasingNotes || '').trim() || cachedPurchasingNotes) &&
+          (!(ev.winnerAnnouncementNotes || '').trim() || cachedWinnerNotes)
+        );
+        const hasAnyCachedTranslation = Boolean(cachedDescription || cachedRegNotes || cachedPurchasingNotes || cachedWinnerNotes);
+        const isShowingTranslated = Boolean(activeTranslationViews[ev.id] && hasAnyCachedTranslation);
+
+        const currentDisplayDescription = isShowingTranslated && cachedDescription ? cachedDescription : ev.description;
+        const currentDisplayRegNotes = isShowingTranslated && cachedRegNotes ? cachedRegNotes : ev.registrationNotes;
+        const currentDisplayPurchasingNotes = isShowingTranslated && cachedPurchasingNotes ? cachedPurchasingNotes : ev.purchasingNotes;
+        const currentDisplayWinnerNotes = isShowingTranslated && cachedWinnerNotes ? cachedWinnerNotes : ev.winnerAnnouncementNotes;
+        const currentLangObj = TRANSLATION_LANGUAGES.find((l) => l.code === preferredTranslationLang);
+
+        const copyableTextParts: string[] = [];
+        if (currentDisplayDescription) copyableTextParts.push(currentDisplayDescription);
+        if (currentDisplayRegNotes) copyableTextParts.push(`Registration / Ticket Instructions:\n${currentDisplayRegNotes}`);
+        if (currentDisplayPurchasingNotes) copyableTextParts.push(`Purchasing / Top Spender Rules:\n${currentDisplayPurchasingNotes}`);
+        if (currentDisplayWinnerNotes) copyableTextParts.push(`Winner Guidelines:\n${currentDisplayWinnerNotes}`);
+        const copyableReaderText = copyableTextParts.join('\n\n');
+
         const regInfo = getRegistrationStatusInfo(ev, todayDateStr);
         const purchasingInfo = getPurchasingStatusInfo(ev, todayDateStr);
         const winnerInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr);
@@ -14410,7 +14905,7 @@ export default function App() {
                           const newLang = e.target.value;
                           handleSelectTranslationLang(newLang);
                           if (activeTranslationViews[ev.id]) {
-                            handleTranslateEventDescription(ev.id, ev.description || '', newLang);
+                            handleTranslateEventDescription(ev.id, ev.description || '', newLang, false, ev);
                           }
                         }}
                         className="text-[11px] font-bold pl-2 pr-6 py-1 rounded-lg bg-white dark:bg-slate-800 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none appearance-none"
@@ -14425,7 +14920,7 @@ export default function App() {
                     </div>
 
                     {/* Translate Button */}
-                    {cachedTranslation ? (
+                    {hasAllRequiredTranslations ? (
                       <div className="inline-flex items-center gap-1">
                         <button
                           onClick={() => handleToggleTranslationView(ev.id)}
@@ -14436,17 +14931,17 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', preferredTranslationLang, true)}
+                          onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', preferredTranslationLang, true, ev)}
                           disabled={isTranslating}
                           className="p-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-                          title="Re-translate / Refresh translation to fetch updated text and links"
+                          title="Re-translate / Refresh translation to fetch updated text and rules"
                         >
                           <RotateCcw className={`w-3.5 h-3.5 ${isTranslating ? 'animate-spin text-purple-600' : ''}`} />
                         </button>
                       </div>
                     ) : (
                       <button
-                        onClick={() => handleTranslateEventDescription(ev.id, ev.description || '')}
+                        onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', undefined, false, ev)}
                         disabled={isTranslating}
                         className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white cursor-pointer disabled:opacity-50"
                       >
@@ -14464,10 +14959,10 @@ export default function App() {
                       </button>
                     )}
 
-                    {/* Copy Description Button */}
+                    {/* Copy Announcement Button */}
                     <button
                       onClick={() => {
-                        handleCopyTranslatedDescription(ev.id, currentDisplayDescription || '');
+                        handleCopyTranslatedDescription(ev.id, copyableReaderText);
                         setDescriptionModalCopied(true);
                         setTimeout(() => setDescriptionModalCopied(false), 2000);
                       }}
@@ -14489,11 +14984,29 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Scrollable Announcement Body */}
+              {/* Scrollable Announcement Body — Description FIRST, then Registration, Purchasing & Winner below */}
               <div className="flex-1 overflow-y-auto p-5 sm:p-7 space-y-5 bg-white dark:bg-slate-900">
-                {/* Registration Callout if applicable */}
+                {/* 1. Formatted Announcement Text with Clickable Links */}
+                {currentDisplayDescription && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-400">About Event</span>
+                      {isShowingTranslated && cachedDescription && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                          <Sparkles className="w-2.5 h-2.5" />
+                          <span>{currentLangObj?.flag} {currentLangObj?.name}</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className={`font-medium text-[#334155] dark:text-slate-200 whitespace-pre-wrap ${fontSizeClasses[descriptionModalFontSize]}`}>
+                      {renderDescriptionTextWithLinks(currentDisplayDescription)}
+                    </div>
+                  </div>
+                )}
+
+                {/* 2. Registration Callout if applicable */}
                 {regInfo.hasReg && (
-                  <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-2.5">
+                  <div id="extended-reader-registration" className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -14535,6 +15048,28 @@ export default function App() {
                       </div>
                     </div>
 
+                    {currentDisplayRegNotes && (
+                      <div className={`p-3.5 rounded-xl bg-white/85 dark:bg-slate-800/85 border border-emerald-200/70 dark:border-emerald-700/60 font-medium text-[#334155] dark:text-slate-200 whitespace-pre-wrap ${fontSizeClasses[descriptionModalFontSize]}`}>
+                        <span>📌 </span>
+                        {renderDescriptionTextWithLinks(currentDisplayRegNotes)}
+                        {isShowingTranslated && cachedRegNotes && (
+                          <div className="mt-2.5 pt-2 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
+                            <span className="flex items-center gap-1">
+                              <Sparkles className="w-3 h-3 text-purple-500" />
+                              <span>AI Translation ({currentLangObj?.name})</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTranslationView(ev.id)}
+                              className="underline hover:text-purple-900 dark:hover:text-purple-200 cursor-pointer"
+                            >
+                              View original text
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Registration Medias in Reader */}
                     {ev.registrationMedias && ev.registrationMedias.length > 0 && (
                       <div className="pt-2 border-t border-emerald-200/60 dark:border-emerald-800/60 flex items-center gap-2 overflow-x-auto py-1">
@@ -14555,9 +15090,9 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Purchasing / Top Spender Callout if applicable */}
+                {/* 3. Purchasing / Top Spender Callout if applicable */}
                 {purchasingInfo.hasPurchasing && (
-                  <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/50 dark:via-orange-950/40 dark:to-purple-950/30 border border-amber-300/80 dark:border-amber-700 space-y-2.5">
+                  <div id="extended-reader-purchasing" className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/50 dark:via-orange-950/40 dark:to-purple-950/30 border border-amber-300/80 dark:border-amber-700 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -14569,11 +15104,6 @@ export default function App() {
                         <p className="text-xs font-semibold text-amber-900/90 dark:text-amber-300/90">
                           {formatPurchasingSchedule(ev, is12Hour)}
                         </p>
-                        {ev.purchasingNotes && (
-                          <p className="text-[11px] text-amber-950 dark:text-amber-200 font-medium">
-                            📌 {ev.purchasingNotes}
-                          </p>
-                        )}
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
                         <button
@@ -14604,6 +15134,28 @@ export default function App() {
                       </div>
                     </div>
 
+                    {currentDisplayPurchasingNotes && (
+                      <div className={`p-3.5 rounded-xl bg-white/85 dark:bg-slate-800/85 border border-amber-200/70 dark:border-amber-700/60 font-medium text-amber-950 dark:text-amber-100 whitespace-pre-wrap ${fontSizeClasses[descriptionModalFontSize]}`}>
+                        <span>🛍️ </span>
+                        {renderDescriptionTextWithLinks(currentDisplayPurchasingNotes)}
+                        {isShowingTranslated && cachedPurchasingNotes && (
+                          <div className="mt-2.5 pt-2 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
+                            <span className="flex items-center gap-1">
+                              <Sparkles className="w-3 h-3 text-purple-500" />
+                              <span>AI Translation ({currentLangObj?.name})</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTranslationView(ev.id)}
+                              className="underline hover:text-purple-900 dark:hover:text-purple-200 cursor-pointer"
+                            >
+                              View original text
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Purchasing Medias in Reader */}
                     {ev.purchasingMedias && ev.purchasingMedias.length > 0 && (
                       <div className="pt-2 border-t border-amber-200/60 dark:border-amber-800/60 flex items-center gap-2 overflow-x-auto py-1">
@@ -14624,9 +15176,9 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Winner Announcement Callout if applicable */}
+                {/* 4. Winner Announcement Callout if applicable */}
                 {winnerInfo.hasWinner && (
-                  <div className="p-4 rounded-2xl bg-gradient-to-br from-yellow-50/95 via-amber-50/80 to-sky-50/70 dark:from-yellow-950/50 dark:via-amber-950/40 dark:to-sky-950/30 border border-yellow-300/80 dark:border-yellow-700 space-y-2.5">
+                  <div id="extended-reader-winner" className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-yellow-50/95 via-amber-50/80 to-sky-50/70 dark:from-yellow-950/50 dark:via-amber-950/40 dark:to-sky-950/30 border border-yellow-300/80 dark:border-yellow-700 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -14638,11 +15190,6 @@ export default function App() {
                         <p className="text-xs font-semibold text-yellow-950 dark:text-yellow-200">
                           {formatWinnerAnnouncementSchedule(ev, is12Hour)}
                         </p>
-                        {ev.winnerAnnouncementNotes && (
-                          <p className="text-[11px] text-yellow-950 dark:text-yellow-200 font-medium">
-                            📌 {ev.winnerAnnouncementNotes}
-                          </p>
-                        )}
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
                         <button
@@ -14673,6 +15220,28 @@ export default function App() {
                       </div>
                     </div>
 
+                    {currentDisplayWinnerNotes && (
+                      <div className={`p-3.5 rounded-xl bg-white/85 dark:bg-slate-800/85 border border-yellow-200/70 dark:border-yellow-700/60 font-medium text-yellow-950 dark:text-yellow-100 whitespace-pre-wrap ${fontSizeClasses[descriptionModalFontSize]}`}>
+                        <span>🏆 </span>
+                        {renderDescriptionTextWithLinks(currentDisplayWinnerNotes)}
+                        {isShowingTranslated && cachedWinnerNotes && (
+                          <div className="mt-2.5 pt-2 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
+                            <span className="flex items-center gap-1">
+                              <Sparkles className="w-3 h-3 text-purple-500" />
+                              <span>AI Translation ({currentLangObj?.name})</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTranslationView(ev.id)}
+                              className="underline hover:text-purple-900 dark:hover:text-purple-200 cursor-pointer"
+                            >
+                              View original text
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Winner Medias in Reader */}
                     {ev.winnerAnnouncementMedias && ev.winnerAnnouncementMedias.length > 0 && (
                       <div className="pt-2 border-t border-yellow-200/60 dark:border-yellow-800/60 flex items-center gap-2 overflow-x-auto py-1">
@@ -14692,11 +15261,6 @@ export default function App() {
                     )}
                   </div>
                 )}
-
-                {/* Formatted Announcement Text with Clickable Links */}
-                <div className={`font-medium text-[#334155] dark:text-slate-200 whitespace-pre-wrap ${fontSizeClasses[descriptionModalFontSize]}`}>
-                  {renderDescriptionTextWithLinks(currentDisplayDescription)}
-                </div>
 
                 {/* Official Hashtags Section */}
                 {ev.hashtags && (
