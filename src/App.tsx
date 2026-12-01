@@ -2229,23 +2229,11 @@ export default function App() {
     showToast(`Accent theme updated to ${ACCENT_THEMES[choice].name}!`);
   };
 
-  // --- Real-Time Firestore Presence, Visitor Count & Cloud Sync ---
-  // --- Daily Refreshing Visits & Cloud Stats ---
-  const [visitorStats, setVisitorStats] = useState<LiveStats>(() => {
-    try {
-      const raw = localStorage.getItem('avocean_visitor_stats_v2');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return {
-          todayVisits: typeof parsed.todayVisits === 'number' ? parsed.todayVisits : 1,
-          totalVisits: typeof parsed.totalVisits === 'number' ? parsed.totalVisits : 28
-        };
-      }
-    } catch {}
-    return {
-      todayVisits: 1,
-      totalVisits: 28
-    };
+  // --- Real-Time Cloud Visits Stats (Firestore stats/global only, no stale local fallback) ---
+  const [visitorStats, setVisitorStats] = useState<LiveStats>({
+    todayVisits: 0,
+    totalVisits: 0,
+    isCloudSynced: false
   });
 
   // Verify connection to Firestore and ensure default accounts on boot
@@ -2254,13 +2242,10 @@ export default function App() {
     ensureDefaultAdminAccounts();
   }, []);
 
-  // Daily Refreshing Visits Sync from Firestore
+  // Daily Refreshing Cloud Visits Sync from Firestore
   useEffect(() => {
     const unsubscribe = startDailyVisitsTracking((stats) => {
       setVisitorStats(stats);
-      try {
-        localStorage.setItem('avocean_visitor_stats_v3', JSON.stringify(stats));
-      } catch {}
     });
     return () => unsubscribe();
   }, []);
@@ -6425,14 +6410,22 @@ export default function App() {
               </button>
             )}
 
-            {/* Today's Visits Stats (Admin & Owner Only) */}
+            {/* Today's Visits Stats (Admin & Owner Only - Live Cloud Count) */}
             {canEditEvents && (
               <div
                 className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-white/90 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 shadow-2xs select-none shrink-0"
-                title={`${visitorStats.todayVisits.toLocaleString()} visits today (Resets at 12:00 Midnight Philippine Time) · ${visitorStats.totalVisits.toLocaleString()} all-time`}
+                title={
+                  visitorStats.isCloudSynced
+                    ? `${visitorStats.todayVisits.toLocaleString()} ${visitorStats.todayVisits === 1 ? 'visit' : 'visits'} today (Resets at 12:00 Midnight Philippine Time) · ${visitorStats.totalVisits.toLocaleString()} all-time`
+                    : 'Syncing live cloud visit count...'
+                }
               >
                 <Users className="w-3.5 h-3.5 text-purple-500 dark:text-purple-400" />
-                <span>{visitorStats.todayVisits.toLocaleString()} visits today</span>
+                <span>
+                  {visitorStats.isCloudSynced
+                    ? `${visitorStats.todayVisits.toLocaleString()} ${visitorStats.todayVisits === 1 ? 'visit' : 'visits'} today`
+                    : 'Syncing visits...'}
+                </span>
               </div>
             )}
 

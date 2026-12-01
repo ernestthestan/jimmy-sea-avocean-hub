@@ -107,10 +107,12 @@
     },
     "SiteStats": {
       "title": "SiteStats",
-      "description": "Global aggregated site visits and counters",
+      "description": "Global aggregated site visits and daily counters in Philippine Time",
       "type": "object",
       "properties": {
+        "todayVisits": { "type": "number" },
         "totalVisits": { "type": "number" },
+        "currentDate": { "type": "string" },
         "lastUpdated": { "type": "string" }
       }
     },

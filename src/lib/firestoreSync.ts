@@ -7,7 +7,7 @@ import {
   updateDoc,
   deleteDoc,
   onSnapshot,
-  increment,
+  runTransaction,
   getDocFromServer
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -57,6 +57,7 @@ export interface LiveStats {
   todayVisits: number;
   totalVisits: number;
   liveViewers?: number;
+  isCloudSynced?: boolean;
 }
 
 /**
@@ -80,120 +81,132 @@ export const getPhilippineDateKey = (): string => {
 // Backwards-compatible alias
 export const getBangkokDateKey = getPhilippineDateKey;
 
+// Module-level guards so React StrictMode double-mounts never double-increment in the same tab
+const SESSION_VISIT_KEY = 'avocean_cloud_visit_session_ph_v2';
+let inFlightVisitKey: string | null = null;
+let memoryRecordedVisitKey: string | null = null;
+
+function getRecordedSessionVisitKey(): string | null {
+  try {
+    return sessionStorage.getItem(SESSION_VISIT_KEY) || memoryRecordedVisitKey;
+  } catch {
+    return memoryRecordedVisitKey;
+  }
+}
+
+function setRecordedSessionVisitKey(key: string): void {
+  memoryRecordedVisitKey = key;
+  try {
+    sessionStorage.setItem(SESSION_VISIT_KEY, key);
+  } catch {}
+}
+
 /**
- * DAILY REFRESHING VISITS TRACKING
+ * DAILY REFRESHING CLOUD VISITS TRACKING
+ * - 100% Cloud-backed via Firestore stats/global (never displays fake/stale local counts)
  * - Standardized on Philippine Time (Asia/Manila, UTC+8)
  * - Automatically resets today's visit count at 12:00 Midnight Philippine Time
- * - Registers visit once per device per PH calendar day in stats/global
- * - Guarantees phone, laptop, and desktop see the exact same count
+ * - Uses an atomic Firestore transaction (reads fresh server state, preventing stale-cache resets to 1)
+ * - Records once per browser session per PH calendar day (only marked AFTER cloud write succeeds)
+ * - Automatically retries on reconnect if offline, and broadcasts live updates to all devices via onSnapshot
  */
 export function startDailyVisitsTracking(
   onStatsUpdate: (stats: LiveStats) => void
 ) {
   let unsubscribeStats: (() => void) | null = null;
   let activeTodayKey = getPhilippineDateKey();
-
-  // Initial stats from localStorage
-  let currentTodayVisits = 1;
-  let currentTotalVisits = 28;
-
-  try {
-    const saved = localStorage.getItem('avocean_visitor_stats_v3');
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (parsed) {
-        currentTodayVisits = typeof parsed.todayVisits === 'number' ? parsed.todayVisits : 1;
-        currentTotalVisits = typeof parsed.totalVisits === 'number' ? parsed.totalVisits : 28;
-      }
-    }
-  } catch {}
-
-  onStatsUpdate({
-    todayVisits: currentTodayVisits,
-    totalVisits: currentTotalVisits
-  });
+  let isDisposed = false;
 
   if (isQuotaExceeded) {
     return () => {};
   }
 
-  // Register visit for TODAY once per device per Philippine calendar day
-  const recordVisitForToday = (key: string) => {
-    try {
-      const lastCountedDate = localStorage.getItem('avocean_visit_date_ph_v1');
-      if (lastCountedDate !== key) {
-        localStorage.setItem('avocean_visit_date_ph_v1', key);
-        const statsDocRef = doc(db, 'stats', 'global');
-        getDoc(statsDocRef)
-          .then((snap) => {
-            const data = snap.exists() ? snap.data() : null;
-            const isSameDay = data && data.currentDate === key;
-            const updatePayload = isSameDay
-              ? {
-                  todayVisits: increment(1),
-                  totalVisits: increment(1),
-                  currentDate: key,
-                  lastUpdated: new Date().toISOString()
-                }
-              : {
-                  todayVisits: 1,
-                  totalVisits: increment(1),
-                  currentDate: key,
-                  lastUpdated: new Date().toISOString()
-                };
+  const statsDocRef = doc(db, 'stats', 'global');
 
-            setDoc(statsDocRef, updatePayload, { merge: true }).catch((err: any) => {
-              if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
-                notifyQuotaExceeded();
-              }
-            });
-          })
-          .catch((err: any) => {
-            if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
-              notifyQuotaExceeded();
-            } else {
-              console.warn('Could not update daily visit counter:', err);
-            }
-          });
+  const recordVisitForToday = async (key: string) => {
+    if (isDisposed || isQuotaExceeded) return;
+    if (getRecordedSessionVisitKey() === key) return;
+    if (inFlightVisitKey === key) return;
+
+    inFlightVisitKey = key;
+    try {
+      const committedStats = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(statsDocRef);
+        const data = snap.exists() ? snap.data() : null;
+        const isSameDay = data && data.currentDate === key;
+        const prevToday = isSameDay && typeof data.todayVisits === 'number' ? data.todayVisits : 0;
+        const prevTotal = data && typeof data.totalVisits === 'number' ? data.totalVisits : 0;
+
+        const nextToday = prevToday + 1;
+        const nextTotal = prevTotal + 1;
+
+        tx.set(
+          statsDocRef,
+          {
+            todayVisits: nextToday,
+            totalVisits: nextTotal,
+            currentDate: key,
+            lastUpdated: new Date().toISOString()
+          },
+          { merge: true }
+        );
+
+        return { todayVisits: nextToday, totalVisits: nextTotal };
+      });
+
+      // Only mark this browser session as counted AFTER Cloud Firestore confirms the write
+      setRecordedSessionVisitKey(key);
+      if (!isDisposed) {
+        onStatsUpdate({
+          todayVisits: committedStats.todayVisits,
+          totalVisits: committedStats.totalVisits,
+          isCloudSynced: true
+        });
       }
-    } catch (err) {
-      console.warn('Session visit check error:', err);
+    } catch (err: any) {
+      if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
+        notifyQuotaExceeded();
+      } else {
+        console.warn('Could not record cloud visit in stats/global:', err);
+      }
+    } finally {
+      if (inFlightVisitKey === key) {
+        inFlightVisitKey = null;
+      }
     }
   };
 
-  recordVisitForToday(activeTodayKey);
+  // Trigger atomic cloud visit increment for this session
+  void recordVisitForToday(activeTodayKey);
 
-  // Periodic check for 12:00 Midnight Philippine Time rollover
-  const midnightCheckInterval = setInterval(() => {
-    const freshKey = getPhilippineDateKey();
-    if (freshKey !== activeTodayKey) {
-      activeTodayKey = freshKey;
-      recordVisitForToday(freshKey);
-    }
-  }, 30000);
-
-  // Listen to stats doc with safe error handler
+  // Listen to live cloud stats doc across all devices in real time
   try {
-    const statsDocRef = doc(db, 'stats', 'global');
     unsubscribeStats = onSnapshot(
       statsDocRef,
       (snap) => {
+        if (isDisposed) return;
+        const currentTodayKey = getPhilippineDateKey();
         if (snap.exists()) {
           const data = snap.data();
-          const currentTodayKey = getPhilippineDateKey();
           const isToday = data.currentDate === currentTodayKey;
-          currentTodayVisits = isToday && typeof data.todayVisits === 'number' ? Math.max(1, data.todayVisits) : 1;
-          currentTotalVisits = typeof data.totalVisits === 'number' ? Math.max(1, data.totalVisits) : currentTodayVisits;
+          const todayVisits = isToday && typeof data.todayVisits === 'number' ? Math.max(0, data.todayVisits) : 0;
+          const totalVisits = typeof data.totalVisits === 'number' ? Math.max(0, data.totalVisits) : todayVisits;
           onStatsUpdate({
-            todayVisits: currentTodayVisits,
-            totalVisits: currentTotalVisits
+            todayVisits,
+            totalVisits,
+            isCloudSynced: true
           });
-          try {
-            localStorage.setItem('avocean_visitor_stats_v3', JSON.stringify({
-              todayVisits: currentTodayVisits,
-              totalVisits: currentTotalVisits
-            }));
-          } catch {}
+          // If the cloud doc hasn't rolled over to today yet and we haven't recorded today's visit, record now
+          if (!isToday && getRecordedSessionVisitKey() !== currentTodayKey) {
+            void recordVisitForToday(currentTodayKey);
+          }
+        } else {
+          onStatsUpdate({
+            todayVisits: 0,
+            totalVisits: 0,
+            isCloudSynced: true
+          });
+          void recordVisitForToday(currentTodayKey);
         }
       },
       (error: any) => {
@@ -210,8 +223,38 @@ export function startDailyVisitsTracking(
     }
   }
 
+  // Retry visit registration on reconnect or when returning to tab across midnight PHT
+  const handleOnlineOrWake = () => {
+    const freshKey = getPhilippineDateKey();
+    activeTodayKey = freshKey;
+    if (getRecordedSessionVisitKey() !== freshKey) {
+      void recordVisitForToday(freshKey);
+    }
+  };
+
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      handleOnlineOrWake();
+    }
+  };
+
+  window.addEventListener('online', handleOnlineOrWake);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+
+  // Periodic check for 12:00 Midnight Philippine Time rollover
+  const midnightCheckInterval = setInterval(() => {
+    const freshKey = getPhilippineDateKey();
+    if (freshKey !== activeTodayKey) {
+      activeTodayKey = freshKey;
+      void recordVisitForToday(freshKey);
+    }
+  }, 30000);
+
   return () => {
+    isDisposed = true;
     if (unsubscribeStats) unsubscribeStats();
+    window.removeEventListener('online', handleOnlineOrWake);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
     clearInterval(midnightCheckInterval);
   };
 }
