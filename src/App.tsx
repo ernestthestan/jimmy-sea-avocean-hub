@@ -6383,14 +6383,14 @@ export default function App() {
               )}
             </button>
 
-            {/* Wanna say thanks? button: quick direct way to send love & appreciation */}
+            {/* Thank You Messages button: quick direct way to send love & appreciation */}
             <button
               onClick={() => openLeaveMessageModal('thanks')}
               className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 sm:px-3.5 rounded-full bg-rose-50/90 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 shadow-2xs border border-rose-200/80 dark:border-rose-800 cursor-pointer transition-all active:scale-95 shrink-0"
-              title="Wanna say thanks? Leave a heartfelt note of appreciation for Jimmy, Sea, Avocean, or the admins"
+              title="Leave a Thank You message for Jimmy, Sea, Avocean, or the hub team"
             >
               <Heart className="w-3.5 h-3.5 text-rose-500 fill-rose-500" />
-              <span>Wanna say thanks?</span>
+              <span>Thank You Messages</span>
             </button>
 
             {/* Admin & Owner: Active Live Inbox with unread count badge (Visible only when logged in) */}
@@ -12895,7 +12895,7 @@ export default function App() {
                 <div>
                   <h3 className="text-lg sm:text-xl font-black text-[#1A3668] dark:text-white tracking-tight">
                     {msgCategory === 'thanks'
-                      ? 'Wanna Say Thanks? 💖'
+                      ? 'Thank You Messages 💖'
                       : msgCategory === 'project'
                       ? 'Suggest a Career Project'
                       : msgCategory === 'fanclub'
@@ -12989,7 +12989,7 @@ export default function App() {
                 }`}
               >
                 <span>💖</span>
-                <span>Say Thanks</span>
+                <span>Thank You</span>
               </button>
             </div>
 
@@ -13003,7 +13003,7 @@ export default function App() {
                 </h4>
                 <p className="text-xs font-medium text-[#607494] dark:text-slate-400 max-w-xs">
                   {msgCategory === 'thanks'
-                    ? 'Thank you! Your heartfelt thank you note has been received in real time and brought a big smile to the team.'
+                    ? 'Thank you! Your heartfelt message has been received in real time and will appear on the Appreciation Wall once approved.'
                     : msgCategory === 'project'
                     ? 'Thank you! Admins and owner have received your career project suggestion and will review it.'
                     : msgCategory === 'fanclub'
@@ -13030,7 +13030,7 @@ export default function App() {
                   }`}
                 >
                   {msgCategory === 'thanks'
-                    ? '💖 Wanna say thanks? Share what Jimmy, Sea, Avocean, or this hub means to you! Leave cheering words, thank the creators, or send love to the fandom—no links required!'
+                    ? '💖 Leave a Thank You message! Share what Jimmy, Sea, Avocean, or this hub means to you—send cheering words, appreciate the creators, or share love with the fandom. Once approved, your message will appear on the Appreciation Wall for everyone to read—no links required!'
                     : msgCategory === 'project'
                     ? '🎬 Missing a drama, movie, music video, brand endorsement or owned brand? Suggest it below and include character names (e.g. Jimmy as Pongpeun, Sea as Pepper)!'
                     : msgCategory === 'fanclub'
@@ -13452,7 +13452,7 @@ export default function App() {
 
                     <div>
                       <label className="block text-xs sm:text-sm font-bold text-[#526586] dark:text-slate-300 mb-2">
-                        Who do you want to say thanks to? 💖
+                        Who is your Thank You message for? 💖
                       </label>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         {[
@@ -13691,7 +13691,7 @@ export default function App() {
                     : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 hover:bg-rose-100'
                 }`}
               >
-                💖 Say Thanks ({fanMessages.filter((m) => m.category === 'thanks').length})
+                💖 Thank You Messages ({fanMessages.filter((m) => m.category === 'thanks').length})
               </button>
             </div>
 
@@ -13759,7 +13759,7 @@ export default function App() {
                               }`}
                             >
                               {isThanks
-                                ? `💖 Say Thanks · To: ${msg.thanksTo || 'JimmySea'}`
+                                ? `💖 Thank You Message · To: ${msg.thanksTo || 'JimmySea'}`
                                 : isProject
                                 ? `🎬 Project · ${msg.projectCategory || 'Work'}`
                                 : isFanClub

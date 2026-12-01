@@ -298,7 +298,7 @@ export const AppreciationWall: React.FC<AppreciationWallProps> = ({
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs sm:text-sm font-black text-white shadow-md bg-gradient-to-r from-rose-500 via-pink-500 to-purple-600 hover:opacity-95 active:scale-95 transition-all cursor-pointer"
             >
               <Heart className="w-4 h-4 fill-white" />
-              <span>Wanna Say Thanks?</span>
+              <span>Write a Thank You Message</span>
             </button>
 
             {canEdit && onOpenInbox && (
@@ -469,7 +469,7 @@ export const AppreciationWall: React.FC<AppreciationWallProps> = ({
           </h3>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md leading-relaxed">
             {messages.filter((m) => m.category === 'thanks' && m.approvedForWall === true).length === 0
-              ? 'When fans say thanks in the "Wanna say thanks" bubble and an admin or owner approves it, the note will be posted here on the wall for everyone to read!'
+              ? 'When fans leave a note using the "Thank You Messages" button and an admin or owner approves it, the message will be posted here on the wall for everyone to read!'
               : 'Try changing your recipient filter or clearing your search query.'}
           </p>
 
