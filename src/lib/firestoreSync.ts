@@ -61,21 +61,15 @@ export interface LiveStats {
 }
 
 /**
- * Helper to get Philippine Time YYYY-MM-DD (Asia/Manila, UTC+8)
+ * Helper to get Philippine Time YYYY-MM-DD (PHT / Asia/Manila, permanently UTC+8 with no DST).
  * Resets precisely at 12:00 Midnight Philippine Time (00:00 PHT).
  */
-export const getPhilippineDateKey = (): string => {
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
-  } catch {
-    const now = new Date();
-    // UTC+8 offset for Philippine Time
-    const phTime = new Date(now.getTime() + (8 * 60 + now.getTimezoneOffset()) * 60000);
-    const y = phTime.getFullYear();
-    const m = String(phTime.getMonth() + 1).padStart(2, '0');
-    const d = String(phTime.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
+export const getPhilippineDateKey = (nowMs: number = Date.now()): string => {
+  const phTime = new Date(nowMs + 8 * 60 * 60 * 1000);
+  const y = phTime.getUTCFullYear();
+  const m = String(phTime.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(phTime.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 };
 
 // Backwards-compatible alias
@@ -104,11 +98,11 @@ function setRecordedSessionVisitKey(key: string): void {
 /**
  * DAILY REFRESHING CLOUD VISITS TRACKING
  * - 100% Cloud-backed via Firestore stats/global (never displays fake/stale local counts)
- * - Standardized on Philippine Time (Asia/Manila, UTC+8)
+ * - Standardized on Philippine Time (PHT / Asia/Manila, UTC+8)
  * - Automatically resets today's visit count at 12:00 Midnight Philippine Time
- * - Uses an atomic Firestore transaction (reads fresh server state, preventing stale-cache resets to 1)
- * - Records once per browser session per PH calendar day (only marked AFTER cloud write succeeds)
- * - Automatically retries on reconnect if offline, and broadcasts live updates to all devices via onSnapshot
+ * - Uses an atomic Firestore transaction with monotonic date progression (slow clocks cannot roll back or wipe today's count)
+ * - Never fires phantom background-tab visits at midnight; only counts active visible sessions
+ * - Immediately updates open tabs to 0 visits at 12:00 AM PHT until a real new visit occurs
  */
 export function startDailyVisitsTracking(
   onStatsUpdate: (stats: LiveStats) => void
@@ -116,6 +110,7 @@ export function startDailyVisitsTracking(
   let unsubscribeStats: (() => void) | null = null;
   let activeTodayKey = getPhilippineDateKey();
   let isDisposed = false;
+  let lastCloudData: { currentDate?: string; todayVisits?: number; totalVisits?: number } | null = null;
 
   if (isQuotaExceeded) {
     return () => {};
@@ -123,8 +118,40 @@ export function startDailyVisitsTracking(
 
   const statsDocRef = doc(db, 'stats', 'global');
 
+  const emitFromCloudData = (
+    data: { currentDate?: string; todayVisits?: number; totalVisits?: number } | null,
+    todayKey: string
+  ) => {
+    if (isDisposed) return;
+    if (!data) {
+      onStatsUpdate({
+        todayVisits: 0,
+        totalVisits: 0,
+        isCloudSynced: true
+      });
+      return;
+    }
+    const cloudDate = typeof data.currentDate === 'string' ? data.currentDate : '';
+    const isCurrentOrNewerDay = cloudDate !== '' && cloudDate >= todayKey;
+    const todayVisits =
+      isCurrentOrNewerDay && typeof data.todayVisits === 'number'
+        ? Math.max(0, data.todayVisits)
+        : 0;
+    const totalVisits =
+      typeof data.totalVisits === 'number' ? Math.max(0, data.totalVisits) : todayVisits;
+    onStatsUpdate({
+      todayVisits,
+      totalVisits,
+      isCloudSynced: true
+    });
+  };
+
+  const isTabVisible = () =>
+    typeof document === 'undefined' || document.visibilityState === 'visible';
+
   const recordVisitForToday = async (key: string) => {
     if (isDisposed || isQuotaExceeded) return;
+    if (!isTabVisible()) return;
     if (getRecordedSessionVisitKey() === key) return;
     if (inFlightVisitKey === key) return;
 
@@ -133,11 +160,17 @@ export function startDailyVisitsTracking(
       const committedStats = await runTransaction(db, async (tx) => {
         const snap = await tx.get(statsDocRef);
         const data = snap.exists() ? snap.data() : null;
-        const isSameDay = data && data.currentDate === key;
-        const prevToday = isSameDay && typeof data.todayVisits === 'number' ? data.todayVisits : 0;
-        const prevTotal = data && typeof data.totalVisits === 'number' ? data.totalVisits : 0;
+        const existingDate = typeof data?.currentDate === 'string' ? data.currentDate : '';
+        const prevToday = typeof data?.todayVisits === 'number' ? Math.max(0, data.todayVisits) : 0;
+        const prevTotal = typeof data?.totalVisits === 'number' ? Math.max(0, data.totalVisits) : 0;
 
-        const nextToday = prevToday + 1;
+        // Monotonic PH date progression:
+        // - If key > existingDate (or no date yet): genuine midnight rollover -> reset todayVisits to 1
+        // - If key === existingDate: same PH day -> increment todayVisits
+        // - If key < existingDate: visitor's device clock is slightly behind -> keep existingDate & increment instead of rolling back
+        const isNewDay = !existingDate || key > existingDate;
+        const effectiveDate = isNewDay ? key : existingDate;
+        const nextToday = isNewDay ? 1 : prevToday + 1;
         const nextTotal = prevTotal + 1;
 
         tx.set(
@@ -145,17 +178,22 @@ export function startDailyVisitsTracking(
           {
             todayVisits: nextToday,
             totalVisits: nextTotal,
-            currentDate: key,
+            currentDate: effectiveDate,
             lastUpdated: new Date().toISOString()
           },
           { merge: true }
         );
 
-        return { todayVisits: nextToday, totalVisits: nextTotal };
+        return {
+          todayVisits: nextToday,
+          totalVisits: nextTotal,
+          currentDate: effectiveDate
+        };
       });
 
       // Only mark this browser session as counted AFTER Cloud Firestore confirms the write
-      setRecordedSessionVisitKey(key);
+      setRecordedSessionVisitKey(committedStats.currentDate);
+      lastCloudData = committedStats;
       if (!isDisposed) {
         onStatsUpdate({
           todayVisits: committedStats.todayVisits,
@@ -176,8 +214,10 @@ export function startDailyVisitsTracking(
     }
   };
 
-  // Trigger atomic cloud visit increment for this session
-  void recordVisitForToday(activeTodayKey);
+  // Trigger atomic cloud visit increment for this active visible page load
+  if (isTabVisible()) {
+    void recordVisitForToday(activeTodayKey);
+  }
 
   // Listen to live cloud stats doc across all devices in real time
   try {
@@ -186,27 +226,21 @@ export function startDailyVisitsTracking(
       (snap) => {
         if (isDisposed) return;
         const currentTodayKey = getPhilippineDateKey();
+        activeTodayKey = currentTodayKey;
         if (snap.exists()) {
-          const data = snap.data();
-          const isToday = data.currentDate === currentTodayKey;
-          const todayVisits = isToday && typeof data.todayVisits === 'number' ? Math.max(0, data.todayVisits) : 0;
-          const totalVisits = typeof data.totalVisits === 'number' ? Math.max(0, data.totalVisits) : todayVisits;
-          onStatsUpdate({
-            todayVisits,
-            totalVisits,
-            isCloudSynced: true
-          });
-          // If the cloud doc hasn't rolled over to today yet and we haven't recorded today's visit, record now
-          if (!isToday && getRecordedSessionVisitKey() !== currentTodayKey) {
+          const data = snap.data() as {
+            currentDate?: string;
+            todayVisits?: number;
+            totalVisits?: number;
+          };
+          lastCloudData = data;
+          emitFromCloudData(data, currentTodayKey);
+        } else {
+          lastCloudData = null;
+          emitFromCloudData(null, currentTodayKey);
+          if (isTabVisible()) {
             void recordVisitForToday(currentTodayKey);
           }
-        } else {
-          onStatsUpdate({
-            todayVisits: 0,
-            totalVisits: 0,
-            isCloudSynced: true
-          });
-          void recordVisitForToday(currentTodayKey);
         }
       },
       (error: any) => {
@@ -223,11 +257,14 @@ export function startDailyVisitsTracking(
     }
   }
 
-  // Retry visit registration on reconnect or when returning to tab across midnight PHT
+  // Record a visit when the user brings a tab into view on a new PH day or reconnects online
   const handleOnlineOrWake = () => {
     const freshKey = getPhilippineDateKey();
-    activeTodayKey = freshKey;
-    if (getRecordedSessionVisitKey() !== freshKey) {
+    if (freshKey !== activeTodayKey) {
+      activeTodayKey = freshKey;
+      emitFromCloudData(lastCloudData, freshKey);
+    }
+    if (isTabVisible() && getRecordedSessionVisitKey() !== freshKey) {
       void recordVisitForToday(freshKey);
     }
   };
@@ -241,14 +278,15 @@ export function startDailyVisitsTracking(
   window.addEventListener('online', handleOnlineOrWake);
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
-  // Periodic check for 12:00 Midnight Philippine Time rollover
+  // Periodic check for 12:00 Midnight Philippine Time rollover:
+  // Resets the displayed count to 0 at midnight WITHOUT firing phantom background visits
   const midnightCheckInterval = setInterval(() => {
     const freshKey = getPhilippineDateKey();
     if (freshKey !== activeTodayKey) {
       activeTodayKey = freshKey;
-      void recordVisitForToday(freshKey);
+      emitFromCloudData(lastCloudData, freshKey);
     }
-  }, 30000);
+  }, 15000);
 
   return () => {
     isDisposed = true;
