@@ -67,6 +67,10 @@ export interface FanClubEvent {
   description?: string; // Project/event details (giveaways, photobooths, cup sleeves, etc.)
   link?: string; // Official announcement / RSVP link
   donationUrl?: string; // Optional donation / support drive link
+  hasFundraisingGoal?: boolean; // Optional toggle for tracking fundraising target & progress
+  targetAmount?: number; // Target fundraising goal amount
+  currentAmount?: number; // Current raised amount
+  currency?: string; // "THB" | "PHP" | "USD" | etc.
   posterUrl?: string; // Event poster image URL (primary)
   photos?: string[]; // Multiple photos / media URLs
   photoAspect?: FanClubPhotoAspect; // Aspect ratio adjustment: poster (3:4), card (16:9), square (1:1)

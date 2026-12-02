@@ -710,6 +710,31 @@ export const FanHub: React.FC<FanHubProps> = ({
     }
   };
 
+  // Inline amount editing for Fan Club Event fundraising progress
+  const [editingClubEventAmountKey, setEditingClubEventAmountKey] = useState<string | null>(null);
+  const [inlineClubEventAmountText, setInlineClubEventAmountText] = useState<string>('');
+
+  const handleSaveClubEventInlineAmount = (club: FanClub, evIdx: number) => {
+    const parsedAmount = parseFloat(inlineClubEventAmountText.replace(/,/g, ''));
+    const ev = club.events?.[evIdx];
+    if (!ev) return;
+    if (!isNaN(parsedAmount) && parsedAmount >= 0) {
+      const nextEvents = [...(club.events || [])];
+      nextEvents[evIdx] = {
+        ...ev,
+        currentAmount: parsedAmount
+      };
+      onSaveFanClub({
+        ...club,
+        events: nextEvents
+      });
+      setEditingClubEventAmountKey(null);
+      showToast(`Updated raised amount to ${parsedAmount.toLocaleString()} ${ev.currency || 'THB'}!`);
+    } else {
+      showToast('Please enter a valid amount');
+    }
+  };
+
   // Helper matching the top encircled member filter [All Members] [🥑 Jimmy] [🌊 Sea] [💚 Avocean]
   const matchesActiveMembers = (actorValue?: string) => {
     if (!activeMemberIds || activeMemberIds.length === 0 || activeMemberIds.length >= 3) {
@@ -2195,6 +2220,119 @@ export const FanHub: React.FC<FanHubProps> = ({
                                           {ev.description}
                                         </p>
                                       ) : null}
+                                    </div>
+                                  );
+                                })()}
+
+                                {/* OPTIONAL FUNDRAISING GOAL & PROGRESS BAR FOR FAN CLUB EVENT */}
+                                {(() => {
+                                  const showGoal =
+                                    ev.hasFundraisingGoal !== false &&
+                                    typeof ev.targetAmount === 'number' &&
+                                    ev.targetAmount > 0;
+                                  if (!showGoal) return null;
+
+                                  const raised = typeof ev.currentAmount === 'number' ? Math.max(0, ev.currentAmount) : 0;
+                                  const target = ev.targetAmount!;
+                                  const currency = ev.currency || 'THB';
+                                  const percent = Math.min(100, Math.round((raised / Math.max(1, target)) * 100));
+                                  const canEditThisClub = isOwner || (canEditClub ? canEditClub(club) : canEdit);
+                                  const amountEditKey = `${club.id}__${ev.id || evIdx}`;
+
+                                  return (
+                                    <div className="space-y-1.5 p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 mt-1">
+                                      <div className="flex items-center justify-between text-xs font-bold gap-2 flex-wrap">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="text-slate-500 dark:text-slate-400">Project Goal:</span>
+                                          {canEditThisClub && editingClubEventAmountKey !== amountEditKey && (
+                                            <span className="text-[10px] text-purple-600 dark:text-purple-400 font-semibold hidden sm:inline">
+                                              (Click amount to type)
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        <div className="flex items-center gap-1">
+                                          {editingClubEventAmountKey === amountEditKey ? (
+                                            <div className="inline-flex items-center gap-1.5 bg-purple-50 dark:bg-purple-950/80 px-2 py-0.5 rounded-xl border border-purple-300 dark:border-purple-600 shadow-xs">
+                                              <input
+                                                type="number"
+                                                autoFocus
+                                                value={inlineClubEventAmountText}
+                                                onChange={(e) => setInlineClubEventAmountText(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                  if (e.key === 'Enter') handleSaveClubEventInlineAmount(club, evIdx);
+                                                  if (e.key === 'Escape') setEditingClubEventAmountKey(null);
+                                                }}
+                                                className="w-24 sm:w-28 px-2 py-0.5 text-xs font-black text-[#1A3668] dark:text-white bg-white dark:bg-slate-900 border border-purple-400 rounded-lg focus:outline-none"
+                                                placeholder="New total"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() => handleSaveClubEventInlineAmount(club, evIdx)}
+                                                className="p-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-2xs"
+                                                title="Save new amount"
+                                              >
+                                                <Check className="w-3 h-3 stroke-[3]" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingClubEventAmountKey(null)}
+                                                className="p-1 rounded-md bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-600 dark:text-slate-300 cursor-pointer"
+                                                title="Cancel"
+                                              >
+                                                <X className="w-3 h-3" />
+                                              </button>
+                                            </div>
+                                          ) : (
+                                            <div className="flex items-center gap-1">
+                                              {canEditThisClub ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setEditingClubEventAmountKey(amountEditKey);
+                                                    setInlineClubEventAmountText(String(raised));
+                                                  }}
+                                                  className="group/amt inline-flex items-center gap-1 font-extrabold text-xs sm:text-sm text-[#1A3668] dark:text-white hover:text-purple-600 dark:hover:text-purple-300 px-1.5 py-0.5 rounded-lg hover:bg-purple-100/70 dark:hover:bg-purple-900/50 border border-transparent hover:border-purple-300 dark:hover:border-purple-600 transition-all cursor-pointer"
+                                                  title="Click to type updated total amount directly"
+                                                >
+                                                  <span>{raised.toLocaleString()}</span>
+                                                  <Edit2 className="w-3 h-3 text-purple-500 opacity-70 group-hover/amt:opacity-100 transition-opacity" />
+                                                </button>
+                                              ) : (
+                                                <span className="text-xs sm:text-sm font-extrabold text-[#1A3668] dark:text-white">
+                                                  {raised.toLocaleString()}
+                                                </span>
+                                              )}
+                                              <span className="text-xs sm:text-sm font-extrabold text-[#1A3668] dark:text-white">
+                                                / {target.toLocaleString()} {currency}
+                                              </span>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      {/* Visual Progress Bar */}
+                                      <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden relative">
+                                        <div
+                                          className="h-full rounded-full transition-all duration-500 ease-out"
+                                          style={{
+                                            width: `${percent}%`,
+                                            background:
+                                              percent >= 100
+                                                ? 'linear-gradient(90deg, #10B981 0%, #059669 100%)'
+                                                : 'linear-gradient(90deg, #8B5CF6 0%, #3B82F6 100%)'
+                                          }}
+                                        />
+                                      </div>
+
+                                      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                        <span>
+                                          {percent >= 100
+                                            ? '🎉 Goal Fully Reached!'
+                                            : `${Math.max(0, target - raised).toLocaleString()} ${currency} remaining`}
+                                        </span>
+                                        <span className="font-extrabold text-[#1A3668] dark:text-white">{percent}% Funded</span>
+                                      </div>
                                     </div>
                                   );
                                 })()}
@@ -3920,6 +4058,137 @@ export const FanHub: React.FC<FanHubProps> = ({
                               placeholder="https://forms.gle/... (donation or drive link)"
                               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
                             />
+                          </div>
+
+                          {/* Optional Financial Goal, Raised & Selectable Currency List */}
+                          <div className="sm:col-span-12 space-y-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                            <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                              <span className="inline-flex items-center gap-2 text-xs font-bold text-[#1A3668] dark:text-white">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(
+                                    evItem.hasFundraisingGoal ||
+                                      (evItem.hasFundraisingGoal !== false &&
+                                        typeof evItem.targetAmount === 'number' &&
+                                        evItem.targetAmount > 0)
+                                  )}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    const next = [...(editingClub.events || [])];
+                                    next[evIdx] = {
+                                      ...next[evIdx],
+                                      hasFundraisingGoal: checked,
+                                      targetAmount: checked ? (next[evIdx].targetAmount && next[evIdx].targetAmount > 0 ? next[evIdx].targetAmount : 30000) : 0,
+                                      currentAmount: checked ? (next[evIdx].currentAmount ?? 0) : 0,
+                                      currency: checked ? (next[evIdx].currency || 'THB') : next[evIdx].currency
+                                    };
+                                    setEditingClub({ ...editingClub, events: next });
+                                  }}
+                                  className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 border-slate-300 dark:border-slate-600 cursor-pointer"
+                                />
+                                <span>Include Target Goal & Fundraising Progress Bar (Optional)</span>
+                              </span>
+                              {(evItem.hasFundraisingGoal ||
+                                (evItem.hasFundraisingGoal !== false &&
+                                  typeof evItem.targetAmount === 'number' &&
+                                  evItem.targetAmount > 0)) && (
+                                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-900/70 text-purple-700 dark:text-purple-200">
+                                  Progress Active
+                                </span>
+                              )}
+                            </label>
+
+                            {(evItem.hasFundraisingGoal ||
+                              (evItem.hasFundraisingGoal !== false &&
+                                typeof evItem.targetAmount === 'number' &&
+                                evItem.targetAmount > 0)) && (
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                    Target Goal Amount
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={evItem.targetAmount ?? 30000}
+                                    onChange={(e) => {
+                                      const next = [...(editingClub.events || [])];
+                                      next[evIdx] = {
+                                        ...next[evIdx],
+                                        hasFundraisingGoal: true,
+                                        targetAmount: Math.max(1, Number(e.target.value) || 0)
+                                      };
+                                      setEditingClub({ ...editingClub, events: next });
+                                    }}
+                                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                    Current Raised
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={evItem.currentAmount ?? 0}
+                                    onChange={(e) => {
+                                      const next = [...(editingClub.events || [])];
+                                      next[evIdx] = {
+                                        ...next[evIdx],
+                                        currentAmount: Math.max(0, Number(e.target.value) || 0)
+                                      };
+                                      setEditingClub({ ...editingClub, events: next });
+                                    }}
+                                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                    Currency (Select from List) *
+                                  </label>
+                                  <select
+                                    value={
+                                      POPULAR_CURRENCIES.some((c) => c.code === (evItem.currency || 'THB'))
+                                        ? (evItem.currency || 'THB')
+                                        : 'CUSTOM'
+                                    }
+                                    onChange={(e) => {
+                                      const next = [...(editingClub.events || [])];
+                                      next[evIdx] = {
+                                        ...next[evIdx],
+                                        currency: e.target.value !== 'CUSTOM' ? e.target.value : ''
+                                      };
+                                      setEditingClub({ ...editingClub, events: next });
+                                    }}
+                                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
+                                  >
+                                    {POPULAR_CURRENCIES.map((c) => (
+                                      <option key={c.code} value={c.code}>
+                                        {c.flag} {c.code} {c.symbol ? `(${c.symbol})` : ''} — {c.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {(!POPULAR_CURRENCIES.some((c) => c.code === (evItem.currency || 'THB')) ||
+                                    evItem.currency === '') && (
+                                    <input
+                                      type="text"
+                                      required
+                                      value={evItem.currency || ''}
+                                      onChange={(e) => {
+                                        const next = [...(editingClub.events || [])];
+                                        next[evIdx] = {
+                                          ...next[evIdx],
+                                          currency: e.target.value.toUpperCase()
+                                        };
+                                        setEditingClub({ ...editingClub, events: next });
+                                      }}
+                                      placeholder="Type code e.g. CAD, AUD, NZD"
+                                      className="mt-1.5 w-full rounded-lg border border-purple-300 dark:border-purple-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-[#1A3668] dark:text-white uppercase"
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            )}
                           </div>
 
                           {/* Description / Perks */}
