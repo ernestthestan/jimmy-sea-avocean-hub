@@ -3,11 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#1A3668" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0F172A" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light only" id="app-color-scheme" />
+    <meta name="darkreader-lock" />
+    <meta name="theme-color" content="#F3E8FF" id="app-theme-color" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
@@ -49,10 +50,29 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" id="app-favicon" />
     <link rel="apple-touch-icon" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.json" />
-    <meta name="theme-color" content="#0B132B" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Quicksand:wght@500;600;700&display=swap" rel="stylesheet">
+    <script>
+      // Sync saved Light/Dark preference before first paint so mobile browsers never force-darken Light Mode
+      try {
+        var isDark = localStorage.getItem('avocean_dark_mode_v5') === 'true';
+        var root = document.documentElement;
+        var csMeta = document.getElementById('app-color-scheme');
+        var tcMeta = document.getElementById('app-theme-color');
+        if (isDark) {
+          root.classList.add('dark');
+          root.style.colorScheme = 'dark';
+          if (csMeta) csMeta.setAttribute('content', 'dark');
+          if (tcMeta) tcMeta.setAttribute('content', '#0B1120');
+        } else {
+          root.classList.remove('dark');
+          root.style.colorScheme = 'only light';
+          if (csMeta) csMeta.setAttribute('content', 'light only');
+          if (tcMeta) tcMeta.setAttribute('content', '#F3E8FF');
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

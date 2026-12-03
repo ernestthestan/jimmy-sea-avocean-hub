@@ -2,6 +2,29 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Explicitly opt out of mobile browser Force Dark / Auto-Darkening (Samsung Internet, Chrome Android)
+   when the app is in Light Mode, and use native dark controls only when .dark is active */
+:root {
+  color-scheme: only light;
+  forced-color-adjust: none;
+}
+
+:root.dark {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background-color: #f3e8ff;
+  color: #1a3668;
+}
+
+html.dark,
+html.dark body {
+  background-color: #0b1120;
+  color: #f8fafc;
+}
+
 /* Pause continuous background CSS animations & lock page scroll while modals are open
    so editing forms never triggers 60 FPS GPU recompositing or external video lag */
 body.avocean-modal-open {

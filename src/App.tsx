@@ -1758,14 +1758,25 @@ export default function App() {
     });
   };
 
-  // Sync isDarkMode to documentElement so Tailwind dark variant only applies in dark mode
+  // Sync isDarkMode to documentElement, color-scheme, and theme-color so mobile browsers
+  // (Samsung Internet, Chrome Android Auto-Dark) never force-darken Light Mode
   useEffect(() => {
+    const root = document.documentElement;
+    const csMeta = document.getElementById('app-color-scheme') || document.querySelector('meta[name="color-scheme"]');
+    const tcMeta = document.getElementById('app-theme-color') || document.querySelector('meta[name="theme-color"]');
+
     if (isDarkMode) {
-      document.documentElement.classList.add('dark');
+      root.classList.add('dark');
       document.body.classList.add('dark');
+      root.style.colorScheme = 'dark';
+      if (csMeta) csMeta.setAttribute('content', 'dark');
+      if (tcMeta) tcMeta.setAttribute('content', '#0B1120');
     } else {
-      document.documentElement.classList.remove('dark');
+      root.classList.remove('dark');
       document.body.classList.remove('dark');
+      root.style.colorScheme = 'only light';
+      if (csMeta) csMeta.setAttribute('content', 'light only');
+      if (tcMeta) tcMeta.setAttribute('content', '#F3E8FF');
     }
   }, [isDarkMode]);
 
