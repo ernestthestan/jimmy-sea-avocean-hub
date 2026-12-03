@@ -981,8 +981,41 @@ export interface RegistrationStatusInfo {
   badgeBorder: string;
 }
 
-// Compute registration status based on event registration window and today's date
-export const getRegistrationStatusInfo = (ev: ScheduleEvent, todayStr: string): RegistrationStatusInfo => {
+// Convert a UTC millisecond timestamp into a YYYY-MM-DD date string in the specified timezone code
+const getDateKeyInTimezone = (nowMs: number, tzCode?: string): string => {
+  const offsetMinutes = Math.round(getTimezoneOffsetHours(tzCode) * 60);
+  const shifted = new Date(nowMs + offsetMinutes * 60 * 1000);
+  return toDateKey(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
+};
+
+// Convert a date (YYYY-MM-DD), optional time (12h/24h), and timezone code into exact UTC ms
+const getPeriodBoundaryUtcMs = (
+  dateStr: string | undefined,
+  timeStr: string | undefined,
+  tzCode: string | undefined,
+  boundary: 'start' | 'end'
+): number | null => {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return null;
+  const [y, mon, d] = dateStr.trim().split('-').map(Number);
+  if (!y || !mon || !d) return null;
+  const offsetMinutes = Math.round(getTimezoneOffsetHours(tzCode) * 60);
+  const trimmedTime = (timeStr || '').trim();
+  if (trimmedTime && trimmedTime.toLowerCase() !== 'all day') {
+    const [h, m] = parseHourAndMinute(trimmedTime);
+    return Date.UTC(y, mon - 1, d, h, m || 0, 0, 0) - offsetMinutes * 60 * 1000;
+  }
+  if (boundary === 'start') {
+    return Date.UTC(y, mon - 1, d, 0, 0, 0, 0) - offsetMinutes * 60 * 1000;
+  }
+  return Date.UTC(y, mon - 1, d, 23, 59, 59, 999) - offsetMinutes * 60 * 1000;
+};
+
+// Compute registration status based on exact start/end date, time, and timezone
+export const getRegistrationStatusInfo = (
+  ev: ScheduleEvent,
+  _todayStr: string,
+  nowMs: number = Date.now()
+): RegistrationStatusInfo => {
   if (!ev.hasRegistration && !ev.registrationStartDate && !ev.registrationEndDate) {
     return {
       hasReg: false,
@@ -996,8 +1029,22 @@ export const getRegistrationStatusInfo = (ev: ScheduleEvent, todayStr: string): 
 
   const startDate = ev.registrationStartDate || '';
   const endDate = ev.registrationEndDate || startDate;
+  const tz = ev.registrationTimezone || ev.timezone || 'BKK';
 
-  if (startDate && todayStr < startDate) {
+  const startUtcMs = getPeriodBoundaryUtcMs(startDate, ev.registrationStartTime, tz, 'start');
+  let endUtcMs = getPeriodBoundaryUtcMs(endDate, ev.registrationEndTime, tz, 'end');
+  if (
+    startUtcMs !== null &&
+    endUtcMs !== null &&
+    startDate === endDate &&
+    ev.registrationStartTime &&
+    ev.registrationEndTime &&
+    endUtcMs <= startUtcMs
+  ) {
+    endUtcMs += 24 * 60 * 60 * 1000;
+  }
+
+  if (startUtcMs !== null && nowMs < startUtcMs) {
     return {
       hasReg: true,
       status: 'upcoming',
@@ -1008,11 +1055,11 @@ export const getRegistrationStatusInfo = (ev: ScheduleEvent, todayStr: string): 
     };
   }
 
-  if (endDate && todayStr > endDate) {
+  if (endUtcMs !== null && nowMs >= endUtcMs) {
     return {
       hasReg: true,
       status: 'closed',
-      statusLabel: 'Registration Concluded',
+      statusLabel: 'Registration Closed',
       badgeBg: 'bg-slate-100 dark:bg-slate-800',
       badgeText: 'text-slate-600 dark:text-slate-400',
       badgeBorder: 'border-slate-200 dark:border-slate-700'
@@ -1069,7 +1116,11 @@ export interface PurchasingStatusInfo {
   badgeBorder: string;
 }
 
-export const getPurchasingStatusInfo = (ev: ScheduleEvent, todayStr: string): PurchasingStatusInfo => {
+export const getPurchasingStatusInfo = (
+  ev: ScheduleEvent,
+  _todayStr: string,
+  nowMs: number = Date.now()
+): PurchasingStatusInfo => {
   if (!ev.hasPurchasingPeriod && !ev.purchasingStartDate && !ev.purchasingEndDate) {
     return {
       hasPurchasing: false,
@@ -1083,8 +1134,22 @@ export const getPurchasingStatusInfo = (ev: ScheduleEvent, todayStr: string): Pu
 
   const startDate = ev.purchasingStartDate || '';
   const endDate = ev.purchasingEndDate || startDate;
+  const tz = ev.purchasingTimezone || ev.timezone || 'BKK';
 
-  if (startDate && todayStr < startDate) {
+  const startUtcMs = getPeriodBoundaryUtcMs(startDate, ev.purchasingStartTime, tz, 'start');
+  let endUtcMs = getPeriodBoundaryUtcMs(endDate, ev.purchasingEndTime, tz, 'end');
+  if (
+    startUtcMs !== null &&
+    endUtcMs !== null &&
+    startDate === endDate &&
+    ev.purchasingStartTime &&
+    ev.purchasingEndTime &&
+    endUtcMs <= startUtcMs
+  ) {
+    endUtcMs += 24 * 60 * 60 * 1000;
+  }
+
+  if (startUtcMs !== null && nowMs < startUtcMs) {
     return {
       hasPurchasing: true,
       status: 'upcoming',
@@ -1095,11 +1160,11 @@ export const getPurchasingStatusInfo = (ev: ScheduleEvent, todayStr: string): Pu
     };
   }
 
-  if (endDate && todayStr > endDate) {
+  if (endUtcMs !== null && nowMs >= endUtcMs) {
     return {
       hasPurchasing: true,
       status: 'closed',
-      statusLabel: 'Purchasing Concluded',
+      statusLabel: 'Purchasing Closed',
       badgeBg: 'bg-slate-100 dark:bg-slate-800',
       badgeText: 'text-slate-600 dark:text-slate-400',
       badgeBorder: 'border-slate-200 dark:border-slate-700'
@@ -1155,7 +1220,11 @@ export interface WinnerAnnouncementStatusInfo {
   badgeBorder: string;
 }
 
-export const getWinnerAnnouncementStatusInfo = (ev: ScheduleEvent, todayStr: string): WinnerAnnouncementStatusInfo => {
+export const getWinnerAnnouncementStatusInfo = (
+  ev: ScheduleEvent,
+  _todayStr: string,
+  nowMs: number = Date.now()
+): WinnerAnnouncementStatusInfo => {
   if (!ev.hasWinnerAnnouncement && !ev.winnerAnnouncementDate) {
     return {
       hasWinner: false,
@@ -1168,8 +1237,10 @@ export const getWinnerAnnouncementStatusInfo = (ev: ScheduleEvent, todayStr: str
   }
 
   const announceDate = ev.winnerAnnouncementDate || '';
+  const tz = ev.winnerAnnouncementTimezone || ev.timezone || 'BKK';
+  const todayInEventTz = getDateKeyInTimezone(nowMs, tz);
 
-  if (announceDate && todayStr === announceDate) {
+  if (announceDate && todayInEventTz === announceDate) {
     return {
       hasWinner: true,
       status: 'today',
@@ -1180,7 +1251,7 @@ export const getWinnerAnnouncementStatusInfo = (ev: ScheduleEvent, todayStr: str
     };
   }
 
-  if (announceDate && todayStr < announceDate) {
+  if (announceDate && todayInEventTz < announceDate) {
     return {
       hasWinner: true,
       status: 'upcoming',
@@ -1883,6 +1954,7 @@ export default function App() {
     const now = new Date();
     return toDateKey(now.getFullYear(), now.getMonth(), now.getDate());
   });
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Calendar State: Defaults dynamically to current month & today in user's timezone
   const [currentMonthDate, setCurrentMonthDate] = useState<Date>(() => {
@@ -2008,15 +2080,25 @@ export default function App() {
   };
 
 
-  // Automatically update today's date string when midnight passes in user's timezone
+  // Automatically update today's date string and live clock for period open/closed transitions
   useEffect(() => {
-    const updateTodayIfRolledOver = () => {
+    const syncLiveClock = () => {
       const now = new Date();
       const current = toDateKey(now.getFullYear(), now.getMonth(), now.getDate());
       setTodayDateStr((prev) => (prev !== current ? current : prev));
+      setNowMs(now.getTime());
     };
-    const interval = setInterval(updateTodayIfRolledOver, 30000); // Check every 30s
-    return () => clearInterval(interval);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncLiveClock();
+      }
+    };
+    const interval = setInterval(syncLiveClock, 30000); // Check every 30s
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   // Settings & Events State (Pure Cloud Firestore - Live Real-Time)
@@ -4929,9 +5011,9 @@ export default function App() {
   // Render Full Event View (Matching Screenshot 2 - shows all details immediately!)
   const renderFullEventCard = (ev: ScheduleEvent) => {
     const hasReminder = isReminderSetForEvent(ev.id);
-    const regInfo = getRegistrationStatusInfo(ev, todayDateStr);
-    const purchasingInfo = getPurchasingStatusInfo(ev, todayDateStr);
-    const winnerInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr);
+    const regInfo = getRegistrationStatusInfo(ev, todayDateStr, nowMs);
+    const purchasingInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
+    const winnerInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs);
     const allPosters = getEventPosters(ev);
 
     return (
@@ -5715,14 +5797,16 @@ export default function App() {
                           </div>
 
                           <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => openReminderModal(ev, 'registration')}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
-                            >
-                              <Bell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                              <span>Remind Me (Tickets)</span>
-                            </button>
+                            {regInfo.status !== 'closed' && (
+                              <button
+                                type="button"
+                                onClick={() => openReminderModal(ev, 'registration')}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
+                              >
+                                <Bell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                <span>Remind Me (Tickets)</span>
+                              </button>
+                            )}
 
                             {ev.registrationUrl && (
                               <a
@@ -5902,26 +5986,32 @@ export default function App() {
                           </div>
 
                           <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => openReminderModal(ev, 'purchasing')}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
-                            >
-                              <Bell className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                              <span>Remind Me (Purchasing Deadline)</span>
-                            </button>
+                            {purchasingInfo.status !== 'closed' && (
+                              <button
+                                type="button"
+                                onClick={() => openReminderModal(ev, 'purchasing')}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
+                              >
+                                <Bell className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                <span>Remind Me (Purchasing Deadline)</span>
+                              </button>
+                            )}
 
                             {ev.purchasingUrl && (
                               <a
                                 href={ev.purchasingUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 active:scale-95 shadow-xs transition-all cursor-pointer"
+                                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white shadow-xs transition-all cursor-pointer ${
+                                  purchasingInfo.status === 'closed'
+                                    ? 'bg-slate-700 hover:bg-slate-800'
+                                    : 'bg-amber-600 hover:bg-amber-700 active:scale-95'
+                                }`}
                               >
                                 {resolveOfficialPlatformKey('', ev.purchasingUrl) !== 'web' && (
                                   <SocialPlatformIcon platform="" url={ev.purchasingUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
                                 )}
-                                <span>Shop / Join Campaign</span>
+                                <span>{purchasingInfo.status === 'closed' ? 'Purchasing Link' : 'Shop / Join Campaign'}</span>
                                 <ExternalLink className="w-3.5 h-3.5" />
                               </a>
                             )}
@@ -6083,14 +6173,16 @@ export default function App() {
                           </div>
 
                           <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => openReminderModal(ev, 'winner')}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-yellow-900 dark:text-yellow-200 border border-yellow-300 dark:border-yellow-700 hover:bg-yellow-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
-                            >
-                              <Bell className="w-3.5 h-3.5 text-yellow-600 dark:text-yellow-400" />
-                              <span>Remind Me (Winner Reveal)</span>
-                            </button>
+                            {winnerInfo.status !== 'past' && (
+                              <button
+                                type="button"
+                                onClick={() => openReminderModal(ev, 'winner')}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-yellow-900 dark:text-yellow-200 border border-yellow-300 dark:border-yellow-700 hover:bg-yellow-50 dark:hover:bg-slate-700 shadow-2xs transition-all cursor-pointer"
+                              >
+                                <Bell className="w-3.5 h-3.5 text-yellow-600 dark:text-yellow-400" />
+                                <span>Remind Me (Winner Reveal)</span>
+                              </button>
+                            )}
 
                             {ev.winnerAnnouncementUrl && (
                               <a
@@ -14782,9 +14874,9 @@ export default function App() {
         if (currentDisplayWinnerNotes) copyableTextParts.push(`Winner Guidelines:\n${currentDisplayWinnerNotes}`);
         const copyableReaderText = copyableTextParts.join('\n\n');
 
-        const regInfo = getRegistrationStatusInfo(ev, todayDateStr);
-        const purchasingInfo = getPurchasingStatusInfo(ev, todayDateStr);
-        const winnerInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr);
+        const regInfo = getRegistrationStatusInfo(ev, todayDateStr, nowMs);
+        const purchasingInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
+        const winnerInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs);
 
         const fontSizeClasses = {
           sm: 'text-xs sm:text-[13px] leading-normal',
