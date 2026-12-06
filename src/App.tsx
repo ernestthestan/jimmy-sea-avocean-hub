@@ -77,8 +77,7 @@ import {
   Film,
   RefreshCw,
   Heart,
-  ShoppingBag,
-  Trophy
+  ShoppingBag
 } from 'lucide-react';
 import {
   testFirestoreConnection,
@@ -235,7 +234,8 @@ export interface ScheduleEvent {
   purchasingEndDate?: string; // YYYY-MM-DD
   purchasingEndTime?: string; // e.g. 11:59 PM or 23:59
   purchasingTimezone?: string; // e.g. BKK
-  purchasingUrl?: string; // Link to purchasing store / campaign / receipt submission
+  purchasingUrl?: string; // Primary link to purchasing store / campaign / receipt submission (backward compatible)
+  purchasingLinks?: PurchasingLinkItem[]; // Multiple online store / purchasing links with labels & notes
   purchasingNotes?: string; // Top Spender rules, minimum purchase, reward tiers
   purchasingMedias?: string[]; // Campaign posters, top spender tier charts, product promo images
   // Winner Announcement Date & Details
@@ -627,6 +627,15 @@ export const ACCENT_THEMES: Record<
     lightBg: string;
     lightText: string;
     badgeBorder: string;
+    boxBg: string;
+    boxCardBg: string;
+    boxBorder: string;
+    boxCardBorder: string;
+    boxItemBorder: string;
+    boxHeading: string;
+    boxIcon: string;
+    boxPill: string;
+    boxLinkText: string;
   }
 > = {
   purple: {
@@ -637,7 +646,16 @@ export const ACCENT_THEMES: Record<
     hoverHex: '#6D28D9',
     lightBg: 'bg-purple-50 dark:bg-purple-950/50',
     lightText: 'text-purple-700 dark:text-purple-300',
-    badgeBorder: 'border-purple-200 dark:border-purple-800'
+    badgeBorder: 'border-purple-200 dark:border-purple-800',
+    boxBg: 'from-purple-50/90 via-violet-50/75 to-purple-50/90 dark:from-purple-950/45 dark:via-violet-950/35 dark:to-purple-950/45',
+    boxCardBg: 'from-purple-50/95 via-violet-50/80 to-white dark:from-purple-950/50 dark:via-violet-950/35 dark:to-slate-900/90',
+    boxBorder: 'border-purple-200/80 dark:border-purple-800/60',
+    boxCardBorder: 'border-purple-300/80 dark:border-purple-700/70',
+    boxItemBorder: 'border-purple-200/70 dark:border-purple-800/50',
+    boxHeading: 'text-purple-900 dark:text-purple-200',
+    boxIcon: 'text-purple-600 dark:text-purple-400',
+    boxPill: 'bg-purple-100/90 dark:bg-purple-900/60 text-purple-800 dark:text-purple-200',
+    boxLinkText: 'text-purple-700 dark:text-purple-300'
   },
   blue: {
     id: 'blue',
@@ -647,7 +665,16 @@ export const ACCENT_THEMES: Record<
     hoverHex: '#0369A1',
     lightBg: 'bg-sky-50 dark:bg-sky-950/50',
     lightText: 'text-sky-700 dark:text-sky-300',
-    badgeBorder: 'border-sky-200 dark:border-sky-800'
+    badgeBorder: 'border-sky-200 dark:border-sky-800',
+    boxBg: 'from-sky-50/90 via-blue-50/75 to-sky-50/90 dark:from-sky-950/45 dark:via-blue-950/35 dark:to-sky-950/45',
+    boxCardBg: 'from-sky-50/95 via-blue-50/80 to-white dark:from-sky-950/50 dark:via-blue-950/35 dark:to-slate-900/90',
+    boxBorder: 'border-sky-200/80 dark:border-sky-800/60',
+    boxCardBorder: 'border-sky-300/80 dark:border-sky-700/70',
+    boxItemBorder: 'border-sky-200/70 dark:border-sky-800/50',
+    boxHeading: 'text-sky-900 dark:text-sky-200',
+    boxIcon: 'text-sky-600 dark:text-sky-400',
+    boxPill: 'bg-sky-100/90 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200',
+    boxLinkText: 'text-sky-700 dark:text-sky-300'
   },
   green: {
     id: 'green',
@@ -657,7 +684,16 @@ export const ACCENT_THEMES: Record<
     hoverHex: '#15803D',
     lightBg: 'bg-emerald-50 dark:bg-emerald-950/50',
     lightText: 'text-emerald-700 dark:text-emerald-300',
-    badgeBorder: 'border-emerald-200 dark:border-emerald-800'
+    badgeBorder: 'border-emerald-200 dark:border-emerald-800',
+    boxBg: 'from-emerald-50/90 via-green-50/75 to-emerald-50/90 dark:from-emerald-950/45 dark:via-green-950/35 dark:to-emerald-950/45',
+    boxCardBg: 'from-emerald-50/95 via-green-50/80 to-white dark:from-emerald-950/50 dark:via-green-950/35 dark:to-slate-900/90',
+    boxBorder: 'border-emerald-200/80 dark:border-emerald-800/60',
+    boxCardBorder: 'border-emerald-300/80 dark:border-emerald-700/70',
+    boxItemBorder: 'border-emerald-200/70 dark:border-emerald-800/50',
+    boxHeading: 'text-emerald-900 dark:text-emerald-200',
+    boxIcon: 'text-emerald-600 dark:text-emerald-400',
+    boxPill: 'bg-emerald-100/90 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200',
+    boxLinkText: 'text-emerald-700 dark:text-emerald-300'
   }
 };
 
@@ -972,6 +1008,179 @@ export const renderDescriptionTextWithLinks = (text?: string | null) => {
   });
 };
 
+export interface PurchasingLinkItem {
+  label: string;
+  url: string;
+  note?: string;
+}
+
+// Normalize a URL or bare domain (e.g. "shop.line.me/@nolasuperfans" -> "https://shop.line.me/@nolasuperfans")
+export const normalizeExternalUrl = (raw?: string): string => {
+  const cleaned = (raw || '').trim().replace(/[.,;)"']+$/, '');
+  if (!cleaned) return '';
+  if (/^https?:\/\//i.test(cleaned)) return cleaned;
+  if (/^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:\/.*)?$/i.test(cleaned)) {
+    return `https://${cleaned}`;
+  }
+  return cleaned;
+};
+
+// Infer a friendly store/app label from a purchasing URL when no custom label was provided
+export const inferPurchasingStoreLabel = (url: string): string => {
+  const lower = (url || '').toLowerCase();
+  if (lower.includes('shop.line.me')) return 'LINE Shopping';
+  if (lower.includes('line.me') || lower.includes('lin.ee')) return 'LINE';
+  if (lower.includes('shopee.')) return 'Shopee';
+  if (lower.includes('lazada.')) return 'Lazada';
+  if (lower.includes('tiktok.com')) return 'TikTok Shop';
+  if (lower.includes('gmm-tv.com')) return 'GMMTV Shop';
+  if (lower.includes('thaiticketmajor.com')) return 'ThaiTicketMajor';
+  if (lower.includes('allticket.com')) return 'ALL TICKET';
+  if (lower.includes('ticketmelon.com')) return 'Ticketmelon';
+  if (lower.includes('eventpop.me')) return 'Eventpop';
+  if (lower.includes('konvy.com')) return 'Konvy';
+  if (lower.includes('watsons.')) return 'Watsons';
+  if (lower.includes('eveandboy.')) return 'EVEANDBOY';
+  if (lower.includes('beautrium.')) return 'BEAUTRIUM';
+  if (lower.includes('central.co.th')) return 'Central Online';
+  if (lower.includes('grab.com')) return 'GrabMart';
+  if (lower.includes('7eleven.co.th')) return '7-Eleven ALL Online';
+  return '';
+};
+
+// Extract one or more store/purchasing links from raw pasted text (supports bare domains, LINE @handles & multi-line bullet lists)
+export const extractPurchasingLinksFromInput = (
+  rawText: string,
+  explicitLabel?: string
+): PurchasingLinkItem[] => {
+  const results: PurchasingLinkItem[] = [];
+  const seen = new Set<string>();
+  const urlRegex = /(?:https?:\/\/)?(?:www\.)?(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:\/[^\s<>()"']*)?/gi;
+  const lineHandleRegex = /(?:^|\s)(@[a-zA-Z0-9._-]{2,})/g;
+  const segments = (rawText || '')
+    .split(/(?:\r?\n|(?=\s+•\s+))/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  for (const line of segments) {
+    const matches = Array.from(line.matchAll(urlRegex));
+    if (matches.length === 0) {
+      // Support LINE @handles without an explicit domain (e.g. "@nolasuperfans" or "LINE Shopping: @store")
+      const handleMatches = Array.from(line.matchAll(lineHandleRegex));
+      if (handleMatches.length > 0) {
+        const handle = handleMatches[0][1];
+        const lowerLine = `${explicitLabel || ''} ${line}`.toLowerCase();
+        const isLineShopping = lowerLine.includes('line shopping') || lowerLine.includes('lineshopping');
+        const url = isLineShopping
+          ? `https://shop.line.me/${handle}`
+          : `https://line.me/R/ti/p/${handle}`;
+        if (!seen.has(url.toLowerCase())) {
+          seen.add(url.toLowerCase());
+          let label = (explicitLabel || '').trim();
+          const noteParts: string[] = [];
+          const handleIdx = line.indexOf(handle);
+          const beforeHandle = handleIdx >= 0 ? line.slice(0, handleIdx).trim() : '';
+          const afterHandle = handleIdx >= 0 ? line.slice(handleIdx + handle.length).trim() : '';
+          if (!label && beforeHandle) {
+            label = beforeHandle.replace(/^[\s•·\-*▪▫►➤➜➔→✅🛍️🔗]+/, '').replace(/[:\-–—|]+$/, '').trim();
+          }
+          if (!label) {
+            label = isLineShopping ? 'LINE Shopping' : 'LINE';
+          }
+          noteParts.push(handle);
+          if (afterHandle) {
+            const cleanAfter = afterHandle.replace(/^[:\-–—|•·]+/, '').trim();
+            if (cleanAfter) noteParts.push(cleanAfter);
+          }
+          results.push({
+            label,
+            url,
+            ...(noteParts.length > 0 ? { note: noteParts.join(' · ') } : {})
+          });
+        }
+      }
+      continue;
+    }
+
+    for (const m of matches) {
+      const rawMatch = m[0];
+      const url = normalizeExternalUrl(rawMatch);
+      if (!url || seen.has(url.toLowerCase())) continue;
+      seen.add(url.toLowerCase());
+
+      const matchIdx = m.index ?? 0;
+      const beforeUrl = line.slice(0, matchIdx).trim();
+      const afterUrl = line.slice(matchIdx + rawMatch.length).trim();
+
+      let label = (explicitLabel || '').trim();
+      const noteParts: string[] = [];
+
+      if (!label && beforeUrl) {
+        const stripped = beforeUrl.replace(/^[\s•·\-*▪▫►➤➜➔→✅🛍️🔗]+/, '').trim();
+        const colonIdx = stripped.indexOf(':');
+        if (colonIdx > 0) {
+          label = stripped.slice(0, colonIdx).trim();
+          const afterColon = stripped.slice(colonIdx + 1).trim();
+          if (afterColon) noteParts.push(afterColon);
+        } else {
+          label = stripped.replace(/[:\-–—|]+$/, '').trim();
+        }
+      }
+
+      if (!label) {
+        label = inferPurchasingStoreLabel(url);
+      }
+
+      if (afterUrl) {
+        const cleanAfter = afterUrl.replace(/^[:\-–—|•·]+/, '').trim();
+        if (cleanAfter) noteParts.push(cleanAfter);
+      }
+
+      results.push({
+        label,
+        url,
+        ...(noteParts.length > 0 ? { note: noteParts.join(' · ') } : {})
+      });
+    }
+  }
+
+  return results;
+};
+
+// Resolve all purchasing store links for an event (supports new purchasingLinks[] and legacy purchasingUrl)
+export const getEventPurchasingLinks = (ev: ScheduleEvent): PurchasingLinkItem[] => {
+  if (ev.purchasingLinks && ev.purchasingLinks.length > 0) {
+    return ev.purchasingLinks
+      .map((item) => ({
+        label: (item.label || '').trim(),
+        url: normalizeExternalUrl(item.url),
+        ...(item.note && item.note.trim() ? { note: item.note.trim() } : {})
+      }))
+      .filter((item) => Boolean(item.url));
+  }
+  if (ev.purchasingUrl && ev.purchasingUrl.trim()) {
+    const parsed = extractPurchasingLinksFromInput(ev.purchasingUrl);
+    if (parsed.length > 0) return parsed;
+    const normalized = normalizeExternalUrl(ev.purchasingUrl);
+    return normalized ? [{ label: '', url: normalized }] : [];
+  }
+  return [];
+};
+
+const formatPurchasingLinkButtonLabel = (
+  item: PurchasingLinkItem,
+  totalLinks: number,
+  isClosed: boolean
+): string => {
+  if (item.label && item.label.trim()) return item.label.trim();
+  if (totalLinks === 1) return isClosed ? 'Purchasing Link' : 'Shop / Join Campaign';
+  try {
+    return new URL(item.url).hostname.replace(/^www\./, '');
+  } catch {
+    return isClosed ? 'Purchasing Link' : 'Online Store';
+  }
+};
+
 export interface RegistrationStatusInfo {
   hasReg: boolean;
   status: 'open' | 'upcoming' | 'closed' | 'none';
@@ -1154,9 +1363,9 @@ export const getPurchasingStatusInfo = (
       hasPurchasing: true,
       status: 'upcoming',
       statusLabel: 'Purchasing Starts Soon',
-      badgeBg: 'bg-amber-50 dark:bg-amber-950/70',
-      badgeText: 'text-amber-800 dark:text-amber-300',
-      badgeBorder: 'border-amber-300 dark:border-amber-700'
+      badgeBg: 'bg-yellow-50 dark:bg-yellow-950/70',
+      badgeText: 'text-yellow-800 dark:text-yellow-300',
+      badgeBorder: 'border-yellow-300 dark:border-yellow-700'
     };
   }
 
@@ -1315,7 +1524,7 @@ export const getEventMilestone = (ev: ScheduleEvent, milestone: ReminderMileston
         key: 'winner',
         label: 'Winner Announcement Date',
         badgeLabel: 'Winners Reveal',
-        icon: '🏆',
+        icon: '👑',
         date: ev.winnerAnnouncementDate || ev.date,
         time: ev.winnerAnnouncementTime || '18:00',
         timezone: ev.winnerAnnouncementTimezone || ev.timezone || 'BKK',
@@ -3027,6 +3236,9 @@ export default function App() {
   const [formPurchasingEndTime, setFormPurchasingEndTime] = useState<string>('');
   const [formPurchasingTimezone, setFormPurchasingTimezone] = useState<string>('BKK');
   const [formPurchasingUrl, setFormPurchasingUrl] = useState<string>('');
+  const [formPurchasingLinks, setFormPurchasingLinks] = useState<PurchasingLinkItem[]>([]);
+  const [formNewPurchasingLinkLabel, setFormNewPurchasingLinkLabel] = useState<string>('');
+  const [formNewPurchasingLinkInput, setFormNewPurchasingLinkInput] = useState<string>('');
   const [formPurchasingNotes, setFormPurchasingNotes] = useState<string>('');
   const [formPurchasingMedias, setFormPurchasingMedias] = useState<string[]>([]);
   const [formNewPurchasingMediaInput, setFormNewPurchasingMediaInput] = useState<string>('');
@@ -3695,6 +3907,136 @@ export default function App() {
 
   const selectedDayEvents = eventsByDate[selectedDateStr] || [];
 
+  // Map purchasing periods across calendar dates (for Option 2 milestones & Option 3 monthly strip)
+  const purchasingByDate = useMemo(() => {
+    const map: Record<
+      string,
+      { starts: ScheduleEvent[]; ends: ScheduleEvent[]; active: ScheduleEvent[] }
+    > = {};
+    filteredEvents.forEach((ev) => {
+      if (!ev.hasPurchasingPeriod && !ev.purchasingStartDate && !ev.purchasingEndDate) return;
+      const start = ev.purchasingStartDate || ev.purchasingEndDate || '';
+      const end = ev.purchasingEndDate || start;
+      if (!start) return;
+      const range = getDateRangeKeys(start, end);
+      range.forEach((dateKey) => {
+        if (!map[dateKey]) {
+          map[dateKey] = { starts: [], ends: [], active: [] };
+        }
+        if (!map[dateKey].active.some((e) => e.id === ev.id)) {
+          map[dateKey].active.push(ev);
+        }
+        if (dateKey === start && !map[dateKey].starts.some((e) => e.id === ev.id)) {
+          map[dateKey].starts.push(ev);
+        }
+        if (dateKey === end && !map[dateKey].ends.some((e) => e.id === ev.id)) {
+          map[dateKey].ends.push(ev);
+        }
+      });
+    });
+    return map;
+  }, [filteredEvents]);
+
+  // Purchasing timeline phase for dot color-coding:
+  // 'active' (green) | 'upcoming' (orange) | 'ending_soon' (red) | 'closed' (hidden from top box)
+  const getPurchasingTimelinePhase = (
+    ev: ScheduleEvent
+  ): 'active' | 'upcoming' | 'ending_soon' | 'closed' => {
+    const pInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
+    if (pInfo.status === 'closed' || pInfo.status === 'none') return 'closed';
+    if (pInfo.status === 'upcoming') return 'upcoming';
+
+    const startDate = ev.purchasingStartDate || '';
+    const endDate = ev.purchasingEndDate || startDate;
+    const tz = ev.purchasingTimezone || ev.timezone || 'BKK';
+    const startUtcMs = getPeriodBoundaryUtcMs(startDate, ev.purchasingStartTime, tz, 'start');
+    let endUtcMs = getPeriodBoundaryUtcMs(endDate, ev.purchasingEndTime, tz, 'end');
+    if (
+      startUtcMs !== null &&
+      endUtcMs !== null &&
+      startDate === endDate &&
+      ev.purchasingStartTime &&
+      ev.purchasingEndTime &&
+      endUtcMs <= startUtcMs
+    ) {
+      endUtcMs += 24 * 60 * 60 * 1000;
+    }
+    if (endUtcMs !== null) {
+      const remainingMs = endUtcMs - nowMs;
+      const totalMs = startUtcMs !== null ? Math.max(0, endUtcMs - startUtcMs) : 0;
+      const almostDoneThresholdMs =
+        totalMs >= 3 * 24 * 60 * 60 * 1000
+          ? 48 * 60 * 60 * 1000 // Final 48 hours for multi-day campaigns
+          : Math.min(6 * 60 * 60 * 1000, totalMs * 0.25); // Final 25% (up to 6h) for short campaigns
+      if (remainingMs <= almostDoneThresholdMs) {
+        return 'ending_soon';
+      }
+    }
+    return 'active';
+  };
+
+  // Purchasing periods overlapping the currently displayed calendar month (Option 3 banner strip)
+  // Excludes already-closed purchasing timelines so finished campaigns don't clutter the box
+  const monthPurchasingPeriods = useMemo(() => {
+    const year = currentMonthDate.getFullYear();
+    const month = currentMonthDate.getMonth();
+    const monthStartKey = toDateKey(year, month, 1);
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const monthEndKey = toDateKey(year, month, daysInMonth);
+
+    const list = filteredEvents.filter((ev) => {
+      if (!ev.hasPurchasingPeriod && !ev.purchasingStartDate && !ev.purchasingEndDate) return false;
+      const start = ev.purchasingStartDate || ev.purchasingEndDate || '';
+      const end = ev.purchasingEndDate || start;
+      if (!start) return false;
+      if (!(start <= monthEndKey && end >= monthStartKey)) return false;
+      return getPurchasingTimelinePhase(ev) !== 'closed';
+    });
+
+    const phaseRank = (ev: ScheduleEvent) => {
+      const ph = getPurchasingTimelinePhase(ev);
+      if (ph === 'ending_soon') return 0;
+      if (ph === 'active') return 1;
+      return 2;
+    };
+
+    return list.sort((a, b) => {
+      const rankDiff = phaseRank(a) - phaseRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return (a.purchasingStartDate || '').localeCompare(b.purchasingStartDate || '');
+    });
+  }, [filteredEvents, currentMonthDate, todayDateStr, nowMs]);
+
+  const selectedDayPurchasingEvents = purchasingByDate[selectedDateStr]?.active || [];
+
+  // Map winner announcement dates across the calendar (e.g., Dec 25 reveal for a Jan 9 event)
+  const winnerAnnouncementsByDate = useMemo(() => {
+    const map: Record<string, ScheduleEvent[]> = {};
+    filteredEvents.forEach((ev) => {
+      if (!ev.hasWinnerAnnouncement && !ev.winnerAnnouncementDate) return;
+      const announceDate = ev.winnerAnnouncementDate || '';
+      if (!announceDate) return;
+      if (!map[announceDate]) {
+        map[announceDate] = [];
+      }
+      if (!map[announceDate].some((e) => e.id === ev.id)) {
+        map[announceDate].push(ev);
+      }
+    });
+    return map;
+  }, [filteredEvents]);
+
+  const selectedDayWinnerEvents = (winnerAnnouncementsByDate[selectedDateStr] || []).filter(
+    (ev) => ev.date !== selectedDateStr
+  );
+
+  const jumpToEventOnCalendar = (ev: ScheduleEvent) => {
+    const dt = parseDateKey(ev.date);
+    setCurrentMonthDate(new Date(dt.getFullYear(), dt.getMonth(), 1));
+    setSelectedDateStr(ev.date);
+    setSelectedDayActiveEventId(ev.id);
+  };
+
   const formattedSelectedDate = useMemo(() => {
     const dt = parseDateKey(selectedDateStr);
     const dayName = SHORT_DAYS[dt.getDay()];
@@ -3766,6 +4108,9 @@ export default function App() {
     setFormPurchasingEndTime(is12Hour ? '11:59 PM' : '23:59');
     setFormPurchasingTimezone('BKK');
     setFormPurchasingUrl('');
+    setFormPurchasingLinks([]);
+    setFormNewPurchasingLinkLabel('');
+    setFormNewPurchasingLinkInput('');
     setFormPurchasingNotes('');
     setFormPurchasingMedias([]);
     setFormNewPurchasingMediaInput('');
@@ -3881,6 +4226,9 @@ export default function App() {
     setFormPurchasingEndTime(ev.purchasingEndTime || '');
     setFormPurchasingTimezone(ev.purchasingTimezone || ev.timezone || 'BKK');
     setFormPurchasingUrl(ev.purchasingUrl || '');
+    setFormPurchasingLinks(getEventPurchasingLinks(ev));
+    setFormNewPurchasingLinkLabel('');
+    setFormNewPurchasingLinkInput('');
     setFormPurchasingNotes(ev.purchasingNotes || '');
     setFormPurchasingMedias(ev.purchasingMedias ? [...ev.purchasingMedias] : []);
     setFormNewPurchasingMediaInput('');
@@ -3988,7 +4336,7 @@ export default function App() {
         registrationEndDate: formHasRegistration && formRegEndDate ? formRegEndDate : undefined,
         registrationEndTime: formHasRegistration && formRegEndTime.trim() ? formRegEndTime.trim() : undefined,
         registrationTimezone: formHasRegistration && formRegStartDate ? formRegTimezone : undefined,
-        registrationUrl: formHasRegistration && formRegUrl.trim() ? formRegUrl.trim() : undefined,
+        registrationUrl: formHasRegistration && formRegUrl.trim() ? normalizeExternalUrl(formRegUrl) : undefined,
         registrationNotes: formHasRegistration && formRegNotes.trim() ? formRegNotes.trim() : undefined,
         registrationMedias: formHasRegistration && finalRegMediasList.length > 0 ? finalRegMediasList : undefined,
         // Purchasing / Top Spender Period Fields
@@ -3998,7 +4346,36 @@ export default function App() {
         purchasingEndDate: formHasPurchasing && formPurchasingEndDate ? formPurchasingEndDate : undefined,
         purchasingEndTime: formHasPurchasing && formPurchasingEndTime.trim() ? formPurchasingEndTime.trim() : undefined,
         purchasingTimezone: formHasPurchasing && formPurchasingStartDate ? formPurchasingTimezone : undefined,
-        purchasingUrl: formHasPurchasing && formPurchasingUrl.trim() ? formPurchasingUrl.trim() : undefined,
+        ...(() => {
+          if (!formHasPurchasing) {
+            return { purchasingUrl: '', purchasingLinks: [] };
+          }
+          const combined: PurchasingLinkItem[] = [];
+          const seenUrls = new Set<string>();
+          for (const existing of formPurchasingLinks) {
+            const normalizedUrl = normalizeExternalUrl(existing.url);
+            if (!normalizedUrl || seenUrls.has(normalizedUrl.toLowerCase())) continue;
+            seenUrls.add(normalizedUrl.toLowerCase());
+            combined.push({
+              label: (existing.label || '').trim() || inferPurchasingStoreLabel(normalizedUrl),
+              url: normalizedUrl,
+              ...(existing.note && existing.note.trim() ? { note: existing.note.trim() } : {})
+            });
+          }
+          const pendingInputs = formNewPurchasingLinkInput.trim()
+            ? extractPurchasingLinksFromInput(formNewPurchasingLinkInput, formNewPurchasingLinkLabel)
+            : [];
+          for (const item of pendingInputs) {
+            if (!seenUrls.has(item.url.toLowerCase())) {
+              seenUrls.add(item.url.toLowerCase());
+              combined.push(item);
+            }
+          }
+          return {
+            purchasingUrl: combined[0]?.url || '',
+            purchasingLinks: combined
+          };
+        })(),
         purchasingNotes: formHasPurchasing && formPurchasingNotes.trim() ? formPurchasingNotes.trim() : undefined,
         purchasingMedias: formHasPurchasing && finalPurchasingMediasList.length > 0 ? finalPurchasingMediasList : undefined,
         // Winner Announcement Date & Details
@@ -4006,7 +4383,7 @@ export default function App() {
         winnerAnnouncementDate: formHasWinnerAnnouncement && formWinnerAnnouncementDate ? formWinnerAnnouncementDate : undefined,
         winnerAnnouncementTime: formHasWinnerAnnouncement && formWinnerAnnouncementTime.trim() ? formWinnerAnnouncementTime.trim() : undefined,
         winnerAnnouncementTimezone: formHasWinnerAnnouncement && formWinnerAnnouncementDate ? formWinnerAnnouncementTimezone : undefined,
-        winnerAnnouncementUrl: formHasWinnerAnnouncement && formWinnerAnnouncementUrl.trim() ? formWinnerAnnouncementUrl.trim() : undefined,
+        winnerAnnouncementUrl: formHasWinnerAnnouncement && formWinnerAnnouncementUrl.trim() ? normalizeExternalUrl(formWinnerAnnouncementUrl) : undefined,
         winnerAnnouncementNotes: formHasWinnerAnnouncement && formWinnerAnnouncementNotes.trim() ? formWinnerAnnouncementNotes.trim() : undefined,
         winnerAnnouncementMedias: formHasWinnerAnnouncement && finalWinnerMediasList.length > 0 ? finalWinnerMediasList : undefined
       };
@@ -4270,6 +4647,44 @@ export default function App() {
   const handleRemoveRegMedia = (idxToRemove: number) => {
     setFormRegMedias((prev) => prev.filter((_, idx) => idx !== idxToRemove));
     showToast('Registration photo removed.');
+  };
+
+  // Purchasing / Online Store Links Helpers
+  const handleAddPurchasingLinks = () => {
+    const raw = formNewPurchasingLinkInput.trim();
+    if (!raw) return;
+    const extracted = extractPurchasingLinksFromInput(raw, formNewPurchasingLinkLabel);
+    if (extracted.length === 0) {
+      showToast('Please include a store link, domain, or LINE @handle (e.g. shopee.co.th/... or @store).');
+      return;
+    }
+    setFormPurchasingLinks((prev) => {
+      const seen = new Set(prev.map((item) => item.url.toLowerCase()));
+      const next = [...prev];
+      for (const item of extracted) {
+        if (!seen.has(item.url.toLowerCase())) {
+          seen.add(item.url.toLowerCase());
+          next.push(item);
+        }
+      }
+      return next;
+    });
+    setFormNewPurchasingLinkLabel('');
+    setFormNewPurchasingLinkInput('');
+    showToast(extracted.length > 1 ? `Added ${extracted.length} online store links!` : 'Online store link added!');
+  };
+
+  const handleUpdatePurchasingLink = (
+    idxToUpdate: number,
+    patch: Partial<PurchasingLinkItem>
+  ) => {
+    setFormPurchasingLinks((prev) =>
+      prev.map((item, idx) => (idx === idxToUpdate ? { ...item, ...patch } : item))
+    );
+  };
+
+  const handleRemovePurchasingLink = (idxToRemove: number) => {
+    setFormPurchasingLinks((prev) => prev.filter((_, idx) => idx !== idxToRemove));
   };
 
   // Purchasing & Top Spender Media Helpers
@@ -6008,24 +6423,29 @@ export default function App() {
                               </button>
                             )}
 
-                            {ev.purchasingUrl && (
-                              <a
-                                href={ev.purchasingUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white shadow-xs transition-all cursor-pointer ${
-                                  purchasingInfo.status === 'closed'
-                                    ? 'bg-slate-700 hover:bg-slate-800'
-                                    : 'bg-amber-600 hover:bg-amber-700 active:scale-95'
-                                }`}
-                              >
-                                {resolveOfficialPlatformKey('', ev.purchasingUrl) !== 'web' && (
-                                  <SocialPlatformIcon platform="" url={ev.purchasingUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
-                                )}
-                                <span>{purchasingInfo.status === 'closed' ? 'Purchasing Link' : 'Shop / Join Campaign'}</span>
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
-                            )}
+                            {(() => {
+                              const purchasingLinks = getEventPurchasingLinks(ev);
+                              return purchasingLinks.map((storeLink, sIdx) => (
+                                <a
+                                  key={`${storeLink.url}-${sIdx}`}
+                                  href={storeLink.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={storeLink.note ? `${storeLink.label || storeLink.url} · ${storeLink.note} (${storeLink.url})` : storeLink.url}
+                                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white shadow-xs transition-all cursor-pointer ${
+                                    purchasingInfo.status === 'closed'
+                                      ? 'bg-slate-700 hover:bg-slate-800'
+                                      : 'bg-amber-600 hover:bg-amber-700 active:scale-95'
+                                  }`}
+                                >
+                                  {resolveOfficialPlatformKey(storeLink.label, storeLink.url) !== 'web' && (
+                                    <SocialPlatformIcon platform={storeLink.label} url={storeLink.url} className="w-4 h-4 shrink-0 rounded-[4px]" />
+                                  )}
+                                  <span>{formatPurchasingLinkButtonLabel(storeLink, purchasingLinks.length, purchasingInfo.status === 'closed')}</span>
+                                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                </a>
+                              ));
+                            })()}
                           </div>
                         </div>
 
@@ -6047,6 +6467,23 @@ export default function App() {
                               </button>
                             )}
                           </div>
+
+                          {(() => {
+                            const linksWithNotes = getEventPurchasingLinks(ev).filter((item) => Boolean(item.note));
+                            if (linksWithNotes.length === 0) return null;
+                            return (
+                              <div className="flex flex-col gap-1 bg-white/75 dark:bg-slate-800/75 px-3 py-2 rounded-xl border border-amber-200/70 dark:border-amber-700/60 text-[11px] font-semibold text-amber-950 dark:text-amber-100">
+                                {linksWithNotes.map((item, idx) => (
+                                  <div key={`${item.url}-note-${idx}`} className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-extrabold text-amber-800 dark:text-amber-300">
+                                      • {item.label || item.url}:
+                                    </span>
+                                    <span>{item.note}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
 
                           {currentDisplayPurchasingNotes && (
                             <div className="text-xs font-medium text-amber-950 dark:text-amber-100 bg-white/85 dark:bg-slate-800/85 p-3.5 rounded-2xl border border-amber-200/70 dark:border-amber-700/60 leading-relaxed whitespace-pre-wrap">
@@ -6178,7 +6615,7 @@ export default function App() {
                             </span>
 
                             <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1A3668] dark:text-white">
-                              <Trophy className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
+                              <Crown className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
                               <span>Winner Announcement Date</span>
                             </div>
                           </div>
@@ -6236,7 +6673,7 @@ export default function App() {
                               {isLongWinnerNotes && !isWinnerNotesExpanded ? (
                                 <div className="relative">
                                   <div className="max-h-40 overflow-hidden">
-                                    <span>🏆 </span>
+                                    <span>👑 </span>
                                     {renderDescriptionTextWithLinks(currentDisplayWinnerNotes)}
                                   </div>
                                   <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-white via-white/90 to-transparent dark:from-slate-800 dark:via-slate-800/90 flex items-end justify-between pt-4">
@@ -6261,7 +6698,7 @@ export default function App() {
                               ) : (
                                 <div>
                                   <div>
-                                    <span>🏆 </span>
+                                    <span>👑 </span>
                                     {renderDescriptionTextWithLinks(currentDisplayWinnerNotes)}
                                   </div>
                                   {isLongWinnerNotes && isWinnerNotesExpanded && (
@@ -6311,7 +6748,7 @@ export default function App() {
                           <div className="mt-3 pt-2.5 border-t border-yellow-200/60 dark:border-yellow-800/60 flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-center gap-2 overflow-x-auto py-1">
                               <span className="text-[11px] font-bold text-yellow-950 dark:text-yellow-200 shrink-0">
-                                🏆 Winner List & Graphics:
+                                👑 Winner List & Graphics:
                               </span>
                               {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
                                 <img
@@ -7247,6 +7684,97 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Option 3: Compact Purchasing Timelines Strip for Current Month (always visible; blank list when none) */}
+              <div className={`mb-4 sm:mb-5 rounded-2xl bg-gradient-to-r ${currentAccent.boxBg} border ${currentAccent.boxBorder} px-3 py-2.5 sm:px-3.5 sm:py-3 transition-colors`}>
+                <div className={`flex items-center justify-between gap-2 flex-wrap ${monthPurchasingPeriods.length > 0 ? 'mb-1.5' : ''}`}>
+                  <div className={`flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider ${currentAccent.boxHeading}`}>
+                    <ShoppingBag className={`w-3.5 h-3.5 ${currentAccent.boxIcon} shrink-0`} />
+                    <span>Purchasing Timelines · {MONTHS[currentMonthDate.getMonth()]}</span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="inline-flex items-center gap-2 flex-wrap text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                        <span>Active</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-full bg-yellow-400 ring-1 ring-yellow-500/40" />
+                        <span>Upcoming</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-full bg-red-500" />
+                        <span>Almost Done</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Crown className="w-3 h-3 text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80 shrink-0" />
+                        <span>Winner Announcement</span>
+                      </span>
+                    </div>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${currentAccent.boxPill}`}>
+                      {monthPurchasingPeriods.length} {monthPurchasingPeriods.length === 1 ? 'campaign' : 'campaigns'}
+                    </span>
+                  </div>
+                </div>
+                {monthPurchasingPeriods.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    {monthPurchasingPeriods.map((ev) => {
+                      const phase = getPurchasingTimelinePhase(ev);
+                      const firstMember = ev.members && ev.members[0] ? getMemberById(ev.members[0]) : null;
+                      const mainEventDt = parseDateKey(ev.date);
+                      const mainEventShort = `${mainEventDt.getDate()} ${SHORT_MONTHS[mainEventDt.getMonth()]}`;
+                      const phaseLabel =
+                        phase === 'ending_soon'
+                          ? 'Almost Done'
+                          : phase === 'active'
+                            ? 'Active / Ongoing'
+                            : 'Upcoming';
+                      return (
+                        <button
+                          key={`month-purch-${ev.id}`}
+                          type="button"
+                          onClick={() => jumpToEventOnCalendar(ev)}
+                          className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/75 hover:bg-white dark:hover:bg-slate-800 border ${currentAccent.boxItemBorder} shadow-2xs transition-all cursor-pointer group`}
+                          title={`${phaseLabel} · Jump to ${ev.title} (${mainEventShort})`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {firstMember && (
+                              <span
+                                style={{ backgroundColor: firstMember.circleBg }}
+                                className="w-5 h-5 rounded-full text-[11px] flex items-center justify-center text-white shrink-0 shadow-2xs"
+                                title={firstMember.name}
+                              >
+                                <span className="leading-none">{firstMember.emoji}</span>
+                              </span>
+                            )}
+                            <span
+                              title={phaseLabel}
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                phase === 'ending_soon'
+                                  ? 'bg-red-500 animate-pulse'
+                                  : phase === 'active'
+                                    ? 'bg-emerald-500 animate-pulse'
+                                    : 'bg-yellow-400 ring-1 ring-yellow-500/40'
+                              }`}
+                            />
+                            <div className="min-w-0 flex items-center gap-1.5 flex-wrap text-[11px] sm:text-xs">
+                              <span className="font-extrabold text-[#1A3668] dark:text-white truncate max-w-[150px] sm:max-w-[210px]">
+                                {ev.title}
+                              </span>
+                              <span className={`text-[10px] font-bold ${currentAccent.boxPill} px-1.5 py-0.5 rounded-md shrink-0`}>
+                                {formatPurchasingSchedule(ev, is12Hour)}
+                              </span>
+                            </div>
+                          </div>
+                          <span className={`text-[10px] font-extrabold ${currentAccent.boxLinkText} group-hover:translate-x-0.5 transition-transform shrink-0 whitespace-nowrap`}>
+                            Event {mainEventShort} →
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* Weekdays Grid */}
               <div className="grid grid-cols-7 mb-2 sm:mb-4 md:mb-5 text-center text-[11px] sm:text-sm md:text-base font-black text-[#526586] dark:text-slate-400">
                 {WEEKDAYS.map((d) => (
@@ -7259,35 +7787,179 @@ export default function App() {
               {/* Days Grid */}
               <div className="flex flex-col gap-2 sm:gap-4 md:gap-5">
                 {displayedWeeks.map((week, wIdx) => (
-                  <div key={wIdx} className="grid grid-cols-7 items-start">
+                  <div key={wIdx} className="grid grid-cols-7 items-stretch">
                     {week.map((cell, cIdx) => {
                       if (!cell) {
-                        return <div key={`empty-${cIdx}`} className="h-[62px] sm:h-[84px] md:h-[94px] lg:h-[98px]" />;
+                        return <div key={`empty-${cIdx}`} className="min-h-[66px] sm:min-h-[88px] md:min-h-[98px] lg:min-h-[104px]" />;
                       }
 
                       const isSelected = cell.dateStr === selectedDateStr;
                       const isToday = cell.dateStr === todayDateStr;
                       const dayEvents = eventsByDate[cell.dateStr] || [];
+                      const purchasingDay = purchasingByDate[cell.dateStr];
+                      const hasPurchasingStart = Boolean(purchasingDay && purchasingDay.starts.length > 0);
+                      const hasPurchasingEnd = Boolean(purchasingDay && purchasingDay.ends.length > 0);
+                      const hasPurchasingActive = Boolean(purchasingDay && purchasingDay.active.length > 0);
+                      const isSingleDayPurchasing =
+                        hasPurchasingStart &&
+                        hasPurchasingEnd &&
+                        purchasingDay!.starts.every((ev) => (ev.purchasingEndDate || ev.purchasingStartDate) === cell.dateStr);
+
+                      // Determine dominant live purchasing phase on this date (ending_soon > active > upcoming > closed)
+                      const dayPurchasingPhases = (purchasingDay?.active || []).map((ev) =>
+                        getPurchasingTimelinePhase(ev)
+                      );
+                      const dominantPurchasingPhase: 'ending_soon' | 'active' | 'upcoming' | 'closed' | null =
+                        dayPurchasingPhases.includes('ending_soon')
+                          ? 'ending_soon'
+                          : dayPurchasingPhases.includes('active')
+                            ? 'active'
+                            : dayPurchasingPhases.includes('upcoming')
+                              ? 'upcoming'
+                              : dayPurchasingPhases.includes('closed')
+                                ? 'closed'
+                                : null;
+
+                      const milestoneEvents = [
+                        ...(purchasingDay?.starts || []),
+                        ...(purchasingDay?.ends || [])
+                      ];
+                      const milestonePhases = milestoneEvents.map((ev) => getPurchasingTimelinePhase(ev));
+                      const milestoneDotPhase: 'ending_soon' | 'active' | 'upcoming' | null =
+                        milestonePhases.includes('ending_soon')
+                          ? 'ending_soon'
+                          : milestonePhases.includes('active')
+                            ? 'active'
+                            : milestonePhases.includes('upcoming')
+                              ? 'upcoming'
+                              : null;
+
+                      // Member color(s) for purchasing underline (Jimmy = purple, Sea = blue, Avocean = green, gradient if mixed)
+                      const purchasingMemberSource = (purchasingDay?.active || []).some(
+                        (ev) => getPurchasingTimelinePhase(ev) !== 'closed'
+                      )
+                        ? (purchasingDay?.active || []).filter((ev) => getPurchasingTimelinePhase(ev) !== 'closed')
+                        : purchasingDay?.active || [];
+                      const rawPurchasingMemberIds = Array.from(
+                        new Set(purchasingMemberSource.flatMap((ev) => ev.members || []))
+                      );
+                      const orderedPurchasingMemberIds = [
+                        ...settings.members.map((m) => m.id).filter((id) => rawPurchasingMemberIds.includes(id)),
+                        ...rawPurchasingMemberIds.filter((id) => !settings.members.some((m) => m.id === id))
+                      ];
+                      const purchasingMemberColors = orderedPurchasingMemberIds.map(
+                        (mId) => getMemberById(mId).circleBg
+                      );
+                      const purchasingUnderlineStyle: React.CSSProperties | undefined =
+                        dominantPurchasingPhase === 'closed'
+                          ? undefined
+                          : purchasingMemberColors.length > 1
+                            ? { background: `linear-gradient(90deg, ${purchasingMemberColors.join(', ')})` }
+                            : purchasingMemberColors.length === 1
+                              ? { backgroundColor: purchasingMemberColors[0] }
+                              : { backgroundColor: currentAccent.colorHex };
+
+                      const dayWinnerAnnouncements = (winnerAnnouncementsByDate[cell.dateStr] || []).filter(
+                        (ev) => ev.date !== cell.dateStr
+                      );
+                      const hasWinnerAnnouncementOnDay = dayWinnerAnnouncements.length > 0;
+                      const winnerDayStatuses = dayWinnerAnnouncements.map(
+                        (ev) => getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs).status
+                      );
+                      const winnerDayPhase: 'today' | 'upcoming' | 'past' | null =
+                        winnerDayStatuses.includes('today')
+                          ? 'today'
+                          : winnerDayStatuses.includes('upcoming')
+                            ? 'upcoming'
+                            : winnerDayStatuses.includes('past')
+                              ? 'past'
+                              : null;
+
+                      const tooltipLines: string[] = [];
+                      if (hasPurchasingActive) {
+                        purchasingDay!.active.forEach((ev) => {
+                          tooltipLines.push(`🛍️ ${ev.title} (${formatPurchasingSchedule(ev, is12Hour)})`);
+                        });
+                      }
+                      if (hasWinnerAnnouncementOnDay) {
+                        dayWinnerAnnouncements.forEach((ev) => {
+                          tooltipLines.push(
+                            `👑 Winner Announcement: ${ev.title} (${formatWinnerAnnouncementSchedule(ev, is12Hour)})`
+                          );
+                        });
+                      }
+                      const cellTooltip = tooltipLines.length > 0 ? tooltipLines.join('\n') : undefined;
 
                       const dayMemberIds = Array.from(
                         new Set(dayEvents.flatMap((e) => e.members || []))
                       ).filter((id) => activeMemberIds.includes(id));
 
-                      const hasMultiDay = dayEvents.some((e) => e.endDate && e.endDate > e.date);
+                      const multiDayEvents = dayEvents.filter((e) => e.endDate && e.endDate > e.date);
+                      const hasMultiDay = multiDayEvents.length > 0;
+                      const rawMultiDayMemberIds = Array.from(
+                        new Set(multiDayEvents.flatMap((e) => e.members || []))
+                      );
+                      const orderedMultiDayMemberIds = [
+                        ...settings.members.map((m) => m.id).filter((id) => rawMultiDayMemberIds.includes(id)),
+                        ...rawMultiDayMemberIds.filter((id) => !settings.members.some((m) => m.id === id))
+                      ];
+                      const multiDayMemberColors = orderedMultiDayMemberIds.map(
+                        (mId) => getMemberById(mId).circleBg
+                      );
+                      const multiDayBarStyle: React.CSSProperties =
+                        multiDayMemberColors.length > 1
+                          ? { background: `linear-gradient(90deg, ${multiDayMemberColors.join(', ')})` }
+                          : multiDayMemberColors.length === 1
+                            ? { backgroundColor: multiDayMemberColors[0] }
+                            : { backgroundColor: currentAccent.colorHex };
 
                       return (
                         <button
                           key={cell.dateStr}
+                          title={cellTooltip}
                           onClick={() => {
                             setSelectedDateStr(cell.dateStr);
                             setSelectedDayActiveEventId(null);
                           }}
-                          className={`flex flex-col items-center justify-start py-0.5 sm:py-1 px-0.5 sm:px-1 group cursor-pointer focus:outline-none min-h-[62px] sm:min-h-[84px] md:min-h-[94px] lg:min-h-[98px] rounded-xl sm:rounded-2xl transition-all relative ${
+                          className={`flex flex-col items-center justify-start pt-0.5 pb-1.5 sm:pt-1 sm:pb-2 px-0.5 sm:px-1 group cursor-pointer focus:outline-none min-h-[66px] sm:min-h-[88px] md:min-h-[98px] lg:min-h-[104px] rounded-xl sm:rounded-2xl transition-all relative ${
                             isToday
                               ? 'bg-[#E0F2FE] dark:bg-sky-950/70 border-2 border-sky-300 dark:border-sky-600 shadow-xs'
                               : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 border-2 border-transparent'
                           }`}
                         >
+                          {/* Live status corner dot on purchasing start/end dates or upcoming/today winner announcements */}
+                          {(hasPurchasingStart || hasPurchasingEnd) && milestoneDotPhase ? (
+                            <span
+                              title={
+                                milestoneDotPhase === 'ending_soon'
+                                  ? 'Almost Done'
+                                  : milestoneDotPhase === 'active'
+                                    ? 'Active / Ongoing'
+                                    : 'Upcoming'
+                              }
+                              className={`absolute top-1 right-1 sm:top-1.5 sm:right-1.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full ${
+                                milestoneDotPhase === 'ending_soon'
+                                  ? 'bg-red-500 dark:bg-red-400 animate-pulse'
+                                  : milestoneDotPhase === 'active'
+                                    ? 'bg-emerald-500 dark:bg-emerald-400'
+                                    : 'bg-yellow-400 dark:bg-yellow-400 ring-1 ring-yellow-500/40'
+                              }`}
+                            />
+                          ) : hasWinnerAnnouncementOnDay && (winnerDayPhase === 'today' || winnerDayPhase === 'upcoming') ? (
+                            <span
+                              title={
+                                winnerDayPhase === 'today'
+                                  ? 'Winner Announcement Today'
+                                  : 'Upcoming Winner Announcement'
+                              }
+                              className={`absolute top-0.5 right-0.5 sm:top-1 sm:right-1 inline-flex items-center justify-center ${
+                                winnerDayPhase === 'today' ? 'animate-pulse' : ''
+                              }`}
+                            >
+                              <Crown className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80 drop-shadow-2xs" />
+                            </span>
+                          ) : null}
+
                           {/* Today Micro Label */}
                           {isToday && (
                             <span className="text-[7.5px] sm:text-[8px] font-black uppercase tracking-wider text-sky-700 dark:text-sky-300 -mt-0.5 mb-0.5">
@@ -7329,9 +8001,52 @@ export default function App() {
 
                           {hasMultiDay && (
                             <span
-                              className="w-4 sm:w-7 h-1 sm:h-2 rounded-full bg-purple-500/90 dark:bg-purple-400 mt-1"
+                              style={multiDayBarStyle}
+                              className="w-4 sm:w-7 h-1 sm:h-2 rounded-full mt-1 opacity-90"
                               title="Multi-day event spans this date"
                             />
+                          )}
+
+                          {/* Bottom-anchored Purchasing Start/End micro-pills + member-colored underline */}
+                          {(hasPurchasingStart ||
+                            hasPurchasingEnd ||
+                            (hasPurchasingActive && dominantPurchasingPhase)) && (
+                            <div className="mt-auto pt-1.5 w-full flex flex-col items-center justify-end gap-0.5">
+                              {hasPurchasingStart || hasPurchasingEnd ? (
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-1 sm:px-1.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-black leading-none tracking-tight border max-w-full truncate ${
+                                    !milestoneDotPhase
+                                      ? 'bg-slate-100/90 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                                      : milestoneDotPhase === 'ending_soon' || (hasPurchasingEnd && !hasPurchasingStart)
+                                        ? 'bg-red-100/95 dark:bg-red-950/90 text-red-800 dark:text-red-200 border-red-300/80 dark:border-red-700'
+                                        : milestoneDotPhase === 'active'
+                                          ? 'bg-emerald-100/95 dark:bg-emerald-950/90 text-emerald-900 dark:text-emerald-200 border-emerald-300/80 dark:border-emerald-700'
+                                          : 'bg-yellow-100/95 dark:bg-yellow-950/90 text-yellow-900 dark:text-yellow-200 border-yellow-300/90 dark:border-yellow-700'
+                                  }`}
+                                >
+                                  <span>🛍️</span>
+                                  <span>
+                                    {isSingleDayPurchasing
+                                      ? 'Buy'
+                                      : hasPurchasingStart && hasPurchasingEnd
+                                        ? 'Start/End'
+                                        : hasPurchasingStart
+                                          ? 'Starts'
+                                          : 'Ends'}
+                                  </span>
+                                </span>
+                              ) : hasPurchasingActive && dominantPurchasingPhase ? (
+                                <span
+                                  style={purchasingUnderlineStyle}
+                                  className={`w-7 sm:w-10 md:w-11 h-[3.5px] rounded-full ${
+                                    dominantPurchasingPhase === 'closed'
+                                      ? 'bg-slate-300/70 dark:bg-slate-700/70'
+                                      : 'opacity-90'
+                                  }`}
+                                  title={cellTooltip}
+                                />
+                              ) : null}
+                            </div>
                           )}
                         </button>
                       );
@@ -7430,6 +8145,207 @@ export default function App() {
                 </div>
               )}
 
+              {/* Active Purchasing Period Banner for Selected Day (if any purchasing window covers this date) */}
+              {selectedDayPurchasingEvents.length > 0 && (
+                <div className="mb-4 flex flex-col gap-2.5">
+                  {selectedDayPurchasingEvents.map((ev) => {
+                    const pInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
+                    const phase = getPurchasingTimelinePhase(ev);
+                    const storeLinks = getEventPurchasingLinks(ev);
+                    const isStart = ev.purchasingStartDate === selectedDateStr;
+                    const isEnd = (ev.purchasingEndDate || ev.purchasingStartDate) === selectedDateStr;
+                    const mainDt = parseDateKey(ev.date);
+                    const mainDateShort = `${mainDt.getDate()} ${SHORT_MONTHS[mainDt.getMonth()]}`;
+                    const isEventOnSelectedDay = selectedDayEvents.some((e) => e.id === ev.id);
+                    return (
+                      <div
+                        key={`sel-purch-${ev.id}`}
+                        className={`rounded-2xl bg-gradient-to-br ${currentAccent.boxCardBg} border ${currentAccent.boxCardBorder} p-3.5 sm:p-4 shadow-2xs transition-colors`}
+                      >
+                        <div className="flex items-start justify-between gap-2 flex-wrap mb-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                                phase === 'ending_soon'
+                                  ? 'bg-red-100 dark:bg-red-950/80 text-red-800 dark:text-red-300 border-red-300 dark:border-red-700'
+                                  : phase === 'active'
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                                    : phase === 'upcoming'
+                                      ? 'bg-yellow-100 dark:bg-yellow-950/80 text-yellow-900 dark:text-yellow-300 border-yellow-300 dark:border-yellow-700'
+                                      : `${pInfo.badgeBg} ${pInfo.badgeText} ${pInfo.badgeBorder}`
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  phase === 'ending_soon'
+                                    ? 'bg-red-500 animate-pulse'
+                                    : phase === 'active'
+                                      ? 'bg-emerald-500 animate-pulse'
+                                      : phase === 'upcoming'
+                                        ? 'bg-yellow-400 ring-1 ring-yellow-500/40'
+                                        : 'bg-slate-400'
+                                }`}
+                              />
+                              <span>
+                                {phase === 'closed'
+                                  ? 'Purchasing Closed'
+                                  : phase === 'ending_soon'
+                                    ? 'Almost Done · Ends Soon'
+                                    : isStart && !isEnd
+                                      ? 'Purchasing Starts Today'
+                                      : isEnd && !isStart
+                                        ? 'Purchasing Ends Today'
+                                        : pInfo.statusLabel}
+                              </span>
+                            </span>
+                            <span className={`text-[11px] font-bold ${currentAccent.boxHeading} inline-flex items-center gap-1`}>
+                              <Clock className={`w-3 h-3 ${currentAccent.boxIcon}`} />
+                              <span>{formatPurchasingSchedule(ev, is12Hour)}</span>
+                            </span>
+                          </div>
+                          {!isEventOnSelectedDay && (
+                            <button
+                              type="button"
+                              onClick={() => jumpToEventOnCalendar(ev)}
+                              style={{ backgroundColor: currentAccent.colorHex }}
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-extrabold hover:opacity-90 text-white shadow-2xs transition-opacity cursor-pointer shrink-0"
+                            >
+                              <span>View Event ({mainDateShort}) →</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <p className="text-xs sm:text-sm font-extrabold text-[#1A3668] dark:text-white">
+                            🛍️ {ev.title}
+                          </p>
+                          {storeLinks.length > 0 && (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {storeLinks.map((storeLink, sIdx) => (
+                                <a
+                                  key={`sel-store-${storeLink.url}-${sIdx}`}
+                                  href={storeLink.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={pInfo.status === 'closed' ? undefined : { backgroundColor: currentAccent.colorHex }}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-white shadow-2xs transition-opacity cursor-pointer ${
+                                    pInfo.status === 'closed'
+                                      ? 'bg-slate-600 hover:bg-slate-700'
+                                      : 'hover:opacity-90'
+                                  }`}
+                                >
+                                  {resolveOfficialPlatformKey(storeLink.label, storeLink.url) !== 'web' && (
+                                    <SocialPlatformIcon platform={storeLink.label} url={storeLink.url} className="w-3.5 h-3.5 shrink-0 rounded-[4px]" />
+                                  )}
+                                  <span>{formatPurchasingLinkButtonLabel(storeLink, storeLinks.length, pInfo.status === 'closed')}</span>
+                                  <ExternalLink className="w-3 h-3 shrink-0" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Winner Announcement Banner for Selected Day (clicks jump straight to the main event details) */}
+              {selectedDayWinnerEvents.length > 0 && (
+                <div className="mb-4 flex flex-col gap-2.5">
+                  {selectedDayWinnerEvents.map((ev) => {
+                    const wInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs);
+                    const mainDt = parseDateKey(ev.date);
+                    const mainDateShort = `${mainDt.getDate()} ${SHORT_MONTHS[mainDt.getMonth()]}`;
+                    return (
+                      <div
+                        key={`sel-winner-${ev.id}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => jumpToEventOnCalendar(ev)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            jumpToEventOnCalendar(ev);
+                          }
+                        }}
+                        className={`rounded-2xl bg-gradient-to-br ${currentAccent.boxCardBg} border ${currentAccent.boxCardBorder} p-3.5 sm:p-4 shadow-2xs hover:shadow-md transition-all cursor-pointer group`}
+                      >
+                        <div className="flex items-start justify-between gap-2 flex-wrap mb-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                                wInfo.status === 'today'
+                                  ? 'bg-fuchsia-100 dark:bg-fuchsia-950/80 text-fuchsia-800 dark:text-fuchsia-300 border-fuchsia-300 dark:border-fuchsia-700'
+                                  : wInfo.status === 'upcoming'
+                                    ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                                    : `${wInfo.badgeBg} ${wInfo.badgeText} ${wInfo.badgeBorder}`
+                              }`}
+                            >
+                              <Crown
+                                className={`w-3 h-3 shrink-0 ${
+                                  wInfo.status === 'today'
+                                    ? 'text-fuchsia-600 fill-fuchsia-400 dark:text-fuchsia-300 animate-pulse'
+                                    : wInfo.status === 'upcoming'
+                                      ? 'text-amber-600 fill-amber-400 dark:text-amber-300'
+                                      : 'text-slate-400 fill-slate-300 dark:text-slate-500'
+                                }`}
+                              />
+                              <span>
+                                {wInfo.status === 'today'
+                                  ? 'Winner Announcement · Today!'
+                                  : wInfo.status === 'past'
+                                    ? 'Winners Announced'
+                                    : 'Winner Announcement'}
+                              </span>
+                            </span>
+                            <span className={`text-[11px] font-bold ${currentAccent.boxHeading} inline-flex items-center gap-1`}>
+                              <Clock className={`w-3 h-3 ${currentAccent.boxIcon}`} />
+                              <span>{formatWinnerAnnouncementSchedule(ev, is12Hour)}</span>
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              jumpToEventOnCalendar(ev);
+                            }}
+                            style={{ backgroundColor: currentAccent.colorHex }}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-extrabold hover:opacity-90 text-white shadow-2xs transition-opacity cursor-pointer shrink-0 group-hover:translate-x-0.5"
+                          >
+                            <span>View Event ({mainDateShort}) →</span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-extrabold text-[#1A3668] dark:text-white">
+                              👑 {ev.title}
+                            </p>
+                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                              Click to view winner reveal details, guidelines & announcement on {mainDateShort}
+                            </p>
+                          </div>
+                          {ev.winnerAnnouncementUrl && (
+                            <a
+                              href={ev.winnerAnnouncementUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              style={{ backgroundColor: currentAccent.colorHex }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-white shadow-2xs hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+                            >
+                              <span>Winners Link</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Selected Day Events List or Empty State */}
               {selectedDayEvents.length === 0 ? (
                 <div className="bg-white/95 dark:bg-slate-900/90 rounded-[32px] shadow-xs py-14 px-6 flex flex-col items-center justify-center text-center border border-slate-200/80 dark:border-slate-800 min-h-[380px]">
@@ -7440,7 +8356,9 @@ export default function App() {
                     No events scheduled on this day
                   </h3>
                   <p className="text-xs sm:text-sm font-medium text-[#475569] dark:text-slate-400 max-w-sm">
-                    Select a marked day with colored dots on the calendar, or switch to the List view to see upcoming appearances.
+                    {selectedDayPurchasingEvents.length > 0 || selectedDayWinnerEvents.length > 0
+                      ? 'There is a purchasing window or winner announcement listed above—click View Event to jump straight to the main event details.'
+                      : 'Select a marked day with colored dots on the calendar, or switch to the List view to see upcoming appearances.'}
                   </p>
 
                   {canEditEvents && (
@@ -8102,7 +9020,7 @@ export default function App() {
                 { key: 'main', label: 'Main Event', icon: '📅', dateStr: reminderEvent.date },
                 ...(hasReg ? [{ key: 'registration' as ReminderMilestone, label: 'Tickets / Reg.', icon: '🎟️', dateStr: reminderEvent.registrationStartDate }] : []),
                 ...(hasPurchasing ? [{ key: 'purchasing' as ReminderMilestone, label: 'Top Spenders', icon: '🛍️', dateStr: reminderEvent.purchasingEndDate || reminderEvent.purchasingStartDate }] : []),
-                ...(hasWinner ? [{ key: 'winner' as ReminderMilestone, label: 'Winners Reveal', icon: '🏆', dateStr: reminderEvent.winnerAnnouncementDate }] : []),
+                ...(hasWinner ? [{ key: 'winner' as ReminderMilestone, label: 'Winners Reveal', icon: '👑', dateStr: reminderEvent.winnerAnnouncementDate }] : []),
               ];
 
               return (
@@ -9873,10 +10791,10 @@ export default function App() {
                         Registration / Ticket Link (URL)
                       </label>
                       <input
-                        type="url"
+                        type="text"
                         value={formRegUrl}
                         onChange={(e) => setFormRegUrl(e.target.value)}
-                        placeholder="https://... (Google Form, ThaiTicketMajor, Ticketmelon link)"
+                        placeholder="https://... or domain (Google Form, ThaiTicketMajor, Ticketmelon)"
                         className="w-full rounded-xl border border-emerald-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -10121,18 +11039,130 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Purchasing Link / Store URL */}
-                    <div>
-                      <label className="block text-[11px] font-bold text-amber-950 dark:text-amber-200 mb-1">
-                        Online Store / Purchasing Campaign Link (URL)
-                      </label>
-                      <input
-                        type="url"
-                        value={formPurchasingUrl}
-                        onChange={(e) => setFormPurchasingUrl(e.target.value)}
-                        placeholder="https://... (GMMTV Shop, Shopee, Lazada, Brand campaign store)"
-                        className="w-full rounded-xl border border-amber-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-amber-500"
-                      />
+                    {/* Purchasing Links / Online Stores (Supports Multiple Apps, Websites, LINE & Multi-line Paste) */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="block text-[11px] font-bold text-amber-950 dark:text-amber-200">
+                          Online Store / Purchasing Campaign Links ({formPurchasingLinks.length} added)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-semibold text-amber-800/80 dark:text-amber-300/80">
+                            Add multiple apps, websites, or LINE handles
+                          </span>
+                          {formPurchasingLinks.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setFormPurchasingLinks([])}
+                              className="text-[10px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                            >
+                              Clear All
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Quick-Add Store / App Presets */}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[10px] font-bold text-amber-900/75 dark:text-amber-300/75">Quick store presets:</span>
+                        {[
+                          { label: 'LINE Shopping', platform: 'line', hintUrl: 'https://shop.line.me/' },
+                          { label: 'LINE OA', platform: 'line', hintUrl: 'https://line.me/' },
+                          { label: 'Shopee', platform: 'shopee', hintUrl: 'https://shopee.co.th/' },
+                          { label: 'Lazada', platform: 'lazada', hintUrl: 'https://www.lazada.co.th/' },
+                          { label: 'TikTok Shop', platform: 'tiktok', hintUrl: 'https://www.tiktok.com/' },
+                          { label: 'GMMTV Shop', platform: 'gmmtv', hintUrl: 'https://www.gmm-tv.com/' },
+                          { label: 'ThaiTicketMajor', platform: 'thaiticketmajor', hintUrl: 'https://www.thaiticketmajor.com/' },
+                          { label: 'Official Website', platform: 'shop', hintUrl: '' }
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => setFormNewPurchasingLinkLabel(preset.label)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer transition-colors shadow-2xs ${
+                              formNewPurchasingLinkLabel === preset.label
+                                ? 'bg-amber-600 text-white border-amber-700'
+                                : 'bg-white dark:bg-slate-800 border-amber-200/90 dark:border-slate-700 text-[#1A3668] dark:text-slate-200 hover:bg-amber-100/70 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            <SocialPlatformIcon platform={preset.platform} url={preset.hintUrl} className="w-3 h-3 shrink-0 rounded-[3px]" />
+                            <span>{preset.label}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Editable List of Added Online Stores / Apps */}
+                      {formPurchasingLinks.length > 0 && (
+                        <div className="space-y-1.5">
+                          {formPurchasingLinks.map((storeItem, idx) => (
+                            <div
+                              key={`store-row-${idx}`}
+                              className="flex flex-col sm:flex-row sm:items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300/80 dark:border-slate-700 text-xs shadow-2xs"
+                            >
+                              <div className="flex items-center gap-1.5 sm:w-[34%] shrink-0">
+                                <SocialPlatformIcon
+                                  platform={storeItem.label || 'shop'}
+                                  url={storeItem.url}
+                                  className="w-4 h-4 shrink-0 rounded-[4px]"
+                                />
+                                <input
+                                  type="text"
+                                  value={storeItem.label}
+                                  onChange={(e) => handleUpdatePurchasingLink(idx, { label: e.target.value })}
+                                  placeholder="Store / App Name"
+                                  className="w-full rounded-lg border border-amber-200/80 dark:border-slate-700 bg-amber-50/40 dark:bg-slate-900/60 px-2 py-1 text-xs font-bold text-[#1A3668] dark:text-white focus:outline-none focus:border-amber-500"
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                value={storeItem.url}
+                                onChange={(e) => handleUpdatePurchasingLink(idx, { url: e.target.value })}
+                                placeholder="https://... or domain"
+                                className="flex-1 min-w-0 rounded-lg border border-amber-200/80 dark:border-slate-700 bg-amber-50/40 dark:bg-slate-900/60 px-2 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 focus:outline-none focus:border-amber-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePurchasingLink(idx)}
+                                className="self-end sm:self-auto p-1 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer shrink-0"
+                                title="Remove store link"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Add New Store Link Row (Supports Single Link, @LINE Handle, or Multi-line Bulk Paste) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          value={formNewPurchasingLinkLabel}
+                          onChange={(e) => setFormNewPurchasingLinkLabel(e.target.value)}
+                          placeholder="Store / App Name (auto-detected if blank)"
+                          className="sm:col-span-4 rounded-xl border border-amber-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-amber-500"
+                        />
+                        <textarea
+                          rows={2}
+                          value={formNewPurchasingLinkInput}
+                          onChange={(e) => setFormNewPurchasingLinkInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey && !formNewPurchasingLinkInput.includes('\n')) {
+                              e.preventDefault();
+                              handleAddPurchasingLinks();
+                            }
+                          }}
+                          placeholder={"Paste a link, LINE @handle, or multiple store lines:\n• Shopee: shopee.co.th/brand\n• LINE Shopping: shop.line.me/@brand"}
+                          className="sm:col-span-6 rounded-xl border border-amber-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-amber-500 resize-y"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddPurchasingLinks}
+                          disabled={!formNewPurchasingLinkInput.trim()}
+                          className="sm:col-span-2 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white text-xs font-bold cursor-pointer shrink-0 flex items-center justify-center shadow-2xs"
+                        >
+                          + Add Store
+                        </button>
+                      </div>
                     </div>
 
                     {/* Top Spender Rules / Notes */}
@@ -10278,7 +11308,7 @@ export default function App() {
                       className="w-4 h-4 rounded text-yellow-600 focus:ring-yellow-500 border-yellow-300 dark:border-slate-700 cursor-pointer"
                     />
                     <div className="flex items-center gap-1.5">
-                      <Trophy className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
+                      <Crown className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
                       <span className="text-xs font-bold text-yellow-950 dark:text-yellow-200">
                         Include Winner Announcement Date
                       </span>
@@ -10347,10 +11377,10 @@ export default function App() {
                         Announcement Link / Post URL (Optional)
                       </label>
                       <input
-                        type="url"
+                        type="text"
                         value={formWinnerAnnouncementUrl}
                         onChange={(e) => setFormWinnerAnnouncementUrl(e.target.value)}
-                        placeholder="https://x.com/... (Official post, livestream or results webpage)"
+                        placeholder="https://x.com/... or domain (Official post, livestream or results webpage)"
                         className="w-full rounded-xl border border-yellow-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-yellow-500"
                       />
                     </div>
@@ -15202,31 +16232,42 @@ export default function App() {
                         </p>
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDescriptionModalEvent(null);
-                            openReminderModal(ev, 'purchasing');
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-50 shadow-2xs cursor-pointer"
-                        >
-                          <Bell className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                          <span>Remind Me (Top Spenders)</span>
-                        </button>
-                        {ev.purchasingUrl && (
-                          <a
-                            href={ev.purchasingUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 shadow-xs shrink-0 cursor-pointer"
+                        {purchasingInfo.status !== 'closed' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDescriptionModalEvent(null);
+                              openReminderModal(ev, 'purchasing');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-50 shadow-2xs cursor-pointer"
                           >
-                            {resolveOfficialPlatformKey('', ev.purchasingUrl) !== 'web' && (
-                              <SocialPlatformIcon platform="" url={ev.purchasingUrl} className="w-4 h-4 shrink-0 rounded-[4px]" />
-                            )}
-                            <span>Shop / Join Campaign</span>
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
+                            <Bell className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                            <span>Remind Me (Top Spenders)</span>
+                          </button>
                         )}
+                        {(() => {
+                          const purchasingLinks = getEventPurchasingLinks(ev);
+                          return purchasingLinks.map((storeLink, sIdx) => (
+                            <a
+                              key={`modal-${storeLink.url}-${sIdx}`}
+                              href={storeLink.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={storeLink.note ? `${storeLink.label || storeLink.url} · ${storeLink.note} (${storeLink.url})` : storeLink.url}
+                              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white shadow-xs shrink-0 cursor-pointer ${
+                                purchasingInfo.status === 'closed'
+                                  ? 'bg-slate-700 hover:bg-slate-800'
+                                  : 'bg-amber-600 hover:bg-amber-700'
+                              }`}
+                            >
+                              {resolveOfficialPlatformKey(storeLink.label, storeLink.url) !== 'web' && (
+                                <SocialPlatformIcon platform={storeLink.label} url={storeLink.url} className="w-4 h-4 shrink-0 rounded-[4px]" />
+                              )}
+                              <span>{formatPurchasingLinkButtonLabel(storeLink, purchasingLinks.length, purchasingInfo.status === 'closed')}</span>
+                              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                            </a>
+                          ));
+                        })()}
                       </div>
                     </div>
 
@@ -15281,7 +16322,7 @@ export default function App() {
                           <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${winnerInfo.badgeBg} ${winnerInfo.badgeText} border ${winnerInfo.badgeBorder}`}>
                             {winnerInfo.statusLabel}
                           </span>
-                          <span className="text-xs font-bold text-yellow-950 dark:text-yellow-200">🏆 Winner Announcement Date</span>
+                          <span className="text-xs font-bold text-yellow-950 dark:text-yellow-200">👑 Winner Announcement Date</span>
                         </div>
                         <p className="text-xs font-semibold text-yellow-950 dark:text-yellow-200">
                           {formatWinnerAnnouncementSchedule(ev, is12Hour)}
@@ -15318,7 +16359,7 @@ export default function App() {
 
                     {currentDisplayWinnerNotes && (
                       <div className={`p-3.5 rounded-xl bg-white/85 dark:bg-slate-800/85 border border-yellow-200/70 dark:border-yellow-700/60 font-medium text-yellow-950 dark:text-yellow-100 whitespace-pre-wrap ${fontSizeClasses[descriptionModalFontSize]}`}>
-                        <span>🏆 </span>
+                        <span>👑 </span>
                         {renderDescriptionTextWithLinks(currentDisplayWinnerNotes)}
                         {isShowingTranslated && cachedWinnerNotes && (
                           <div className="mt-2.5 pt-2 border-t border-purple-100 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-purple-700 dark:text-purple-300 font-semibold">
