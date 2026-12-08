@@ -49,6 +49,8 @@ export type OfficialPlatformKey =
   | 'spotify'
   | 'apple_music'
   | 'thaiticketmajor'
+  | 'allticket'
+  | 'seven_eleven'
   | 'eventpop'
   | 'ticketmelon'
   | 'shopee'
@@ -152,6 +154,8 @@ export function resolveOfficialPlatformKey(
     if (u.includes('music.apple.com') || u.includes('apple.com')) return 'apple_music';
     if (u.includes('gmm-tv.com')) return 'gmmtv';
     if (u.includes('thaiticketmajor.com')) return 'thaiticketmajor';
+    if (u.includes('allticket.com')) return 'allticket';
+    if (u.includes('7eleven.') || u.includes('7-eleven')) return 'seven_eleven';
     if (u.includes('eventpop.me')) return 'eventpop';
     if (u.includes('ticketmelon.com')) return 'ticketmelon';
     if (u.includes('shopee.')) return 'shopee';
@@ -189,11 +193,13 @@ export function resolveOfficialPlatformKey(
     if (p.includes('apple')) return 'apple_music';
     if (p.includes('gmmtv') || p.includes('gmm-tv')) return 'gmmtv';
     if (p.includes('thaiticketmajor') || p.includes('ttm')) return 'thaiticketmajor';
+    if (p.includes('allticket') || p.includes('all ticket')) return 'allticket';
+    if (p.includes('7-11') || p.includes('7-eleven') || p.includes('7eleven') || p.includes('seven eleven') || p.includes('counter service')) return 'seven_eleven';
     if (p.includes('eventpop')) return 'eventpop';
     if (p.includes('ticketmelon')) return 'ticketmelon';
     if (p.includes('shopee')) return 'shopee';
     if (p.includes('lazada')) return 'lazada';
-    if (p.includes('shop') || p.includes('merch') || p.includes('store')) return 'shop';
+    if (p.includes('shop') || p.includes('merch') || p.includes('store') || p.includes('counter')) return 'shop';
     if (p.includes('twitter') || p.includes('space') || /\bx\b/.test(p)) return 'x';
     if (p.includes('email') || p.includes('mail')) return 'email';
   }
@@ -665,6 +671,45 @@ export const SocialPlatformIcon: React.FC<SocialPlatformIconProps> = ({
             fontFamily="Arial, Helvetica, sans-serif"
           >
             TTM
+          </text>
+        </svg>
+      );
+
+    case 'allticket':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <rect width="24" height="24" rx="6" fill="#0070C0" />
+          <text
+            x="12"
+            y="14.8"
+            textAnchor="middle"
+            fill="#ffffff"
+            fontSize="7.6"
+            fontWeight="900"
+            fontFamily="Arial, Helvetica, sans-serif"
+          >
+            ALL
+          </text>
+        </svg>
+      );
+
+    case 'seven_eleven':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <rect width="24" height="24" rx="6" fill="#008060" />
+          <rect x="2" y="3.5" width="20" height="3" rx="1" fill="#F47920" />
+          <rect x="2" y="6.5" width="20" height="11" fill="#ffffff" />
+          <rect x="2" y="17.5" width="20" height="3" rx="1" fill="#EE2526" />
+          <text
+            x="12"
+            y="14.9"
+            textAnchor="middle"
+            fill="#EE2526"
+            fontSize="8.4"
+            fontWeight="900"
+            fontFamily="Arial, Helvetica, sans-serif"
+          >
+            7-11
           </text>
         </svg>
       );
