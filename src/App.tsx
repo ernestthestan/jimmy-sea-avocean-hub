@@ -1012,16 +1012,28 @@ const formatEventShortDateRange = (startDateStr: string, endDateStr?: string): s
   return `${startDay} ${startMonth} – ${endDay} ${endMonth} (${daysCount}D)`;
 };
 
-// Extract all posters/photos for an event, backwards-compatible with legacy single posterUrl
+// Extract all posters/photos for an event, backwards-compatible with legacy single posterUrl,
+// and automatically include any Winner Announcement media photos (deduplicated)
 export const getEventPosters = (ev: ScheduleEvent): string[] => {
+  const combined: string[] = [];
+  const pushUnique = (url?: string) => {
+    const trimmed = (url || '').trim();
+    if (trimmed && !combined.includes(trimmed)) {
+      combined.push(trimmed);
+    }
+  };
+
   if (ev.posterUrls && ev.posterUrls.length > 0) {
-    const valid = ev.posterUrls.filter(Boolean);
-    if (valid.length > 0) return valid;
+    ev.posterUrls.forEach(pushUnique);
+  } else if (ev.posterUrl) {
+    pushUnique(ev.posterUrl);
   }
-  if (ev.posterUrl) {
-    return [ev.posterUrl];
+
+  if (ev.winnerAnnouncementMedias && ev.winnerAnnouncementMedias.length > 0) {
+    ev.winnerAnnouncementMedias.forEach(pushUnique);
   }
-  return [];
+
+  return combined;
 };
 
 // Helper to compute a simple, fast text checksum for verifying cache freshness
@@ -4412,30 +4424,21 @@ export default function App() {
           ? formEndDate
           : undefined;
 
-      // Prepare posters list: combine formPosterUrls and any unsaved input
-      let finalPostersList = [...formPosterUrls];
-      if (formNewPosterUrlInput.trim() && !finalPostersList.includes(formNewPosterUrlInput.trim())) {
-        finalPostersList.push(formNewPosterUrlInput.trim());
-      }
-      if (finalPostersList.length === 0 && formPosterUrl.trim()) {
-        finalPostersList.push(formPosterUrl.trim());
-      }
-      finalPostersList = finalPostersList.filter(Boolean);
-
-      // Auto-compress any base64 data URLs in the posters list
-      const compressedPostersList: string[] = [];
-      for (let p of finalPostersList) {
-        if (p.startsWith('data:image/') && p.length > 70 * 1024) {
-          try {
-            p = await compressDataUrl(p, 900, 0.72);
-          } catch (compErr) {
-            console.warn('Poster auto-compression fallback:', compErr);
-          }
+      // Shared compression helper so identical base64 photos stay identical across posters & winner media (no duplicates)
+      const compressedDataUrlCache = new Map<string, string>();
+      const compressMediaIfNeeded = async (raw: string): Promise<string> => {
+        if (!raw.startsWith('data:image/') || raw.length <= 70 * 1024) return raw;
+        const cached = compressedDataUrlCache.get(raw);
+        if (cached) return cached;
+        let result = raw;
+        try {
+          result = await compressDataUrl(raw, 900, 0.72);
+        } catch (compErr) {
+          console.warn('Poster auto-compression fallback:', compErr);
         }
-        compressedPostersList.push(p);
-      }
-
-      const primaryPoster = compressedPostersList[0] || '';
+        compressedDataUrlCache.set(raw, result);
+        return result;
+      };
 
       // Prepare registration, purchasing, and winner media lists including any pending inputs
       let finalRegMediasList = [...formRegMedias];
@@ -4450,11 +4453,48 @@ export default function App() {
       }
       finalPurchasingMediasList = finalPurchasingMediasList.filter(Boolean);
 
-      let finalWinnerMediasList = [...formWinnerAnnouncementMedias];
-      if (formNewWinnerMediaInput.trim() && !finalWinnerMediasList.includes(formNewWinnerMediaInput.trim())) {
-        finalWinnerMediasList.push(formNewWinnerMediaInput.trim());
+      let rawWinnerMediasList = [...formWinnerAnnouncementMedias];
+      const pendingWinnerMedia = formNewWinnerMediaInput.trim();
+      if (pendingWinnerMedia && !rawWinnerMediasList.includes(pendingWinnerMedia)) {
+        rawWinnerMediasList.push(pendingWinnerMedia);
       }
-      finalWinnerMediasList = finalWinnerMediasList.filter(Boolean);
+      rawWinnerMediasList = rawWinnerMediasList.filter(Boolean);
+
+      const finalWinnerMediasList: string[] = [];
+      for (const w of rawWinnerMediasList) {
+        const comp = await compressMediaIfNeeded(w);
+        if (!finalWinnerMediasList.includes(comp)) {
+          finalWinnerMediasList.push(comp);
+        }
+      }
+
+      // Prepare posters list: combine formPosterUrls, any unsaved poster input, and all winner media photos
+      let finalPostersList = [...formPosterUrls];
+      if (formNewPosterUrlInput.trim() && !finalPostersList.includes(formNewPosterUrlInput.trim())) {
+        finalPostersList.push(formNewPosterUrlInput.trim());
+      }
+      if (finalPostersList.length === 0 && formPosterUrl.trim()) {
+        finalPostersList.push(formPosterUrl.trim());
+      }
+      if (formHasWinnerAnnouncement && rawWinnerMediasList.length > 0) {
+        for (const w of rawWinnerMediasList) {
+          if (!finalPostersList.includes(w)) {
+            finalPostersList.push(w);
+          }
+        }
+      }
+      finalPostersList = finalPostersList.filter(Boolean);
+
+      // Auto-compress any base64 data URLs in the posters list (reusing exact compressed strings for winner media)
+      const compressedPostersList: string[] = [];
+      for (const p of finalPostersList) {
+        const comp = await compressMediaIfNeeded(p);
+        if (!compressedPostersList.includes(comp)) {
+          compressedPostersList.push(comp);
+        }
+      }
+
+      const primaryPoster = compressedPostersList[0] || '';
 
       const newEvent: ScheduleEvent = {
         id: editingEvent ? editingEvent.id : `ev-${Date.now()}`,
@@ -4930,13 +4970,27 @@ export default function App() {
     showToast('Purchasing photo removed.');
   };
 
-  // Winner Announcement Media Helpers
+  // Winner Announcement Media Helpers (automatically synced to Event Posters & Photo Media)
+  const syncWinnerPhotosToEventPosters = (urlsToAdd: string[]) => {
+    const cleaned = urlsToAdd.map((u) => u.trim()).filter(Boolean);
+    if (cleaned.length === 0) return;
+    setFormPosterUrls((prev) => {
+      const next = [...prev];
+      cleaned.forEach((url) => {
+        if (!next.includes(url)) next.push(url);
+      });
+      return next;
+    });
+    setFormPosterUrl((prev) => (prev.trim() ? prev : cleaned[0]));
+  };
+
   const handleAddWinnerMediaUrl = () => {
     const trimmed = formNewWinnerMediaInput.trim();
     if (!trimmed) return;
     setFormWinnerAnnouncementMedias((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    syncWinnerPhotosToEventPosters([trimmed]);
     setFormNewWinnerMediaInput('');
-    showToast('Winner announcement photo added!');
+    showToast('Winner photo added & synced to Event Posters & Photo Media!');
   };
 
   const handleWinnerMediaFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -4950,15 +5004,24 @@ export default function App() {
         const file = files[i];
         if (file.size > 15 * 1024 * 1024) continue;
         try {
-          const comp = await compressImageFile(file, 1100, 0.78);
+          const comp = await compressImageFile(file, 1000, 0.76);
           newUrls.push(comp);
         } catch (err) {
           console.warn('Compression error:', err);
         }
       }
       if (newUrls.length > 0) {
-        setFormWinnerAnnouncementMedias((prev) => [...prev, ...newUrls]);
-        showToast(`Added ${newUrls.length} winner photo${newUrls.length > 1 ? 's' : ''}!`);
+        setFormWinnerAnnouncementMedias((prev) => {
+          const next = [...prev];
+          newUrls.forEach((u) => {
+            if (!next.includes(u)) next.push(u);
+          });
+          return next;
+        });
+        syncWinnerPhotosToEventPosters(newUrls);
+        showToast(
+          `Added ${newUrls.length} winner photo${newUrls.length > 1 ? 's' : ''} & synced to Event Posters!`
+        );
       }
     } finally {
       setIsCompressingWinnerMedia(false);
@@ -6445,10 +6508,14 @@ export default function App() {
                       </div>
                     ) : null}
 
+                    {(regInfo.hasReg || purchasingInfo.hasPurchasing || winnerInfo.hasWinner) && (
+                      <div className="flex flex-col gap-4">
                     {/* 2. Registration / Ticket Period Card */}
                     {regInfo.hasReg && (
                       <div
-                        className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
+                        className={`${
+                          regInfo.status === 'closed' ? 'order-6' : 'order-2'
+                        } rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
                           regInfo.status === 'open'
                             ? 'bg-gradient-to-br from-emerald-50/90 to-teal-50/70 dark:from-emerald-950/50 dark:to-teal-950/40 border-emerald-300/80 dark:border-emerald-700'
                             : regInfo.status === 'upcoming'
@@ -6637,7 +6704,9 @@ export default function App() {
                     {/* 3. Purchasing / Top Spender Period Card */}
                     {purchasingInfo.hasPurchasing && (
                       <div
-                        className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
+                        className={`${
+                          purchasingInfo.status === 'closed' ? 'order-7' : 'order-3'
+                        } rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
                           purchasingInfo.status === 'open'
                             ? 'bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/60 dark:via-orange-950/50 dark:to-purple-950/40 border-amber-300 dark:border-amber-700 ring-2 ring-amber-400/25'
                             : purchasingInfo.status === 'upcoming'
@@ -6873,7 +6942,13 @@ export default function App() {
                     {/* 4. Winner Announcement Card */}
                     {winnerInfo.hasWinner && (
                       <div
-                        className={`rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
+                        className={`${
+                          winnerInfo.status === 'today'
+                            ? 'order-1'
+                            : winnerInfo.status === 'upcoming'
+                              ? 'order-4'
+                              : 'order-5'
+                        } rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
                           winnerInfo.status === 'today'
                             ? 'bg-gradient-to-br from-yellow-50/95 via-amber-50/80 to-emerald-50/70 dark:from-yellow-950/60 dark:via-amber-950/50 dark:to-emerald-950/40 border-yellow-400 dark:border-yellow-600 ring-2 ring-yellow-400/30'
                             : winnerInfo.status === 'upcoming'
@@ -7025,31 +7100,80 @@ export default function App() {
 
                         {/* Winner Announcement Media Gallery */}
                         {ev.winnerAnnouncementMedias && ev.winnerAnnouncementMedias.length > 0 && (
-                          <div className="mt-3 pt-2.5 border-t border-yellow-200/60 dark:border-yellow-800/60 flex items-center justify-between gap-2 flex-wrap">
-                            <div className="flex items-center gap-2 overflow-x-auto py-1">
-                              <span className="text-[11px] font-bold text-yellow-950 dark:text-yellow-200 shrink-0">
-                                👑 Winner List & Graphics:
+                          <div className="mt-3.5 pt-3 border-t border-yellow-200/70 dark:border-yellow-800/60 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-xs font-extrabold text-yellow-950 dark:text-yellow-200 inline-flex items-center gap-1.5">
+                                <span>👑</span>
+                                <span>
+                                  Winner List & Graphics ({ev.winnerAnnouncementMedias.length})
+                                </span>
                               </span>
-                              {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
-                                <img
-                                  key={mIdx}
-                                  src={mUrl}
-                                  alt={`Winner Media ${mIdx + 1}`}
-                                  onClick={() => setEnlargedPhoto({ url: mUrl, title: `${ev.title} - Winner Media ${mIdx + 1}`, photos: ev.winnerAnnouncementMedias!, currentIndex: mIdx })}
-                                  className="w-12 h-12 object-cover rounded-lg border border-yellow-300 dark:border-yellow-700 cursor-pointer shadow-2xs hover:scale-105 transition-transform"
-                                />
-                              ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEnlargedPhoto({
+                                    url: ev.winnerAnnouncementMedias![0],
+                                    title: `${ev.title} - Winner Announcement Media (1/${ev.winnerAnnouncementMedias!.length})`,
+                                    photos: ev.winnerAnnouncementMedias!,
+                                    currentIndex: 0
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-yellow-800 dark:text-yellow-300 bg-yellow-100/80 dark:bg-yellow-900/50 hover:bg-yellow-200/80 dark:hover:bg-yellow-900/80 px-2.5 py-1 rounded-full border border-yellow-300/80 dark:border-yellow-700 transition-colors cursor-pointer"
+                              >
+                                <Maximize2 className="w-3 h-3" />
+                                <span>
+                                  {ev.winnerAnnouncementMedias.length === 1
+                                    ? 'View Fullscreen'
+                                    : `View All ${ev.winnerAnnouncementMedias.length} Photos`}
+                                </span>
+                              </button>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => setEnlargedPhoto({ url: ev.winnerAnnouncementMedias![0], title: `${ev.title} - Winner Announcement Media (1/${ev.winnerAnnouncementMedias!.length})`, photos: ev.winnerAnnouncementMedias!, currentIndex: 0 })}
-                              className="text-[11px] font-bold text-yellow-700 dark:text-yellow-300 hover:underline cursor-pointer ml-auto"
+                            <div
+                              className={`grid gap-3 ${
+                                ev.winnerAnnouncementMedias.length === 1
+                                  ? 'grid-cols-1'
+                                  : 'grid-cols-1 sm:grid-cols-2'
+                              }`}
                             >
-                              View All {ev.winnerAnnouncementMedias.length} Media Photos &rarr;
-                            </button>
+                              {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
+                                <button
+                                  key={mIdx}
+                                  type="button"
+                                  onClick={() =>
+                                    setEnlargedPhoto({
+                                      url: mUrl,
+                                      title: `${ev.title} - Winner List & Graphics (${mIdx + 1}/${ev.winnerAnnouncementMedias!.length})`,
+                                      photos: ev.winnerAnnouncementMedias!,
+                                      currentIndex: mIdx
+                                    })
+                                  }
+                                  className="group relative w-full overflow-hidden rounded-2xl border-2 border-yellow-300/80 dark:border-yellow-700/80 bg-white/95 dark:bg-slate-900/80 p-1.5 shadow-xs hover:shadow-md hover:border-yellow-400 dark:hover:border-yellow-500 transition-all cursor-pointer text-left"
+                                >
+                                  <img
+                                    src={mUrl}
+                                    alt={`Winner List & Graphic ${mIdx + 1}`}
+                                    className={`w-full ${
+                                      ev.winnerAnnouncementMedias!.length === 1
+                                        ? 'max-h-[440px]'
+                                        : 'max-h-[340px]'
+                                    } object-contain rounded-xl mx-auto transition-transform duration-200 group-hover:scale-[1.015]`}
+                                  />
+                                  <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900/75 text-white backdrop-blur-xs shadow-xs">
+                                    <Maximize2 className="w-2.5 h-2.5" />
+                                    <span>
+                                      {ev.winnerAnnouncementMedias!.length > 1
+                                        ? `${mIdx + 1}/${ev.winnerAnnouncementMedias!.length} · Tap to zoom`
+                                        : 'Tap to zoom'}
+                                    </span>
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         )}
+                      </div>
+                    )}
                       </div>
                     )}
                   </>
@@ -8726,6 +8850,69 @@ export default function App() {
                             </a>
                           )}
                         </div>
+
+                        {ev.winnerAnnouncementMedias && ev.winnerAnnouncementMedias.length > 0 && (
+                          <div
+                            className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-extrabold text-[#1A3668] dark:text-amber-200">
+                                👑 Winner List & Graphics ({ev.winnerAnnouncementMedias.length})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEnlargedPhoto({
+                                    url: ev.winnerAnnouncementMedias![0],
+                                    title: `${ev.title} - Winner List & Graphics (1/${ev.winnerAnnouncementMedias!.length})`,
+                                    photos: ev.winnerAnnouncementMedias!,
+                                    currentIndex: 0
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 text-[10.5px] font-bold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+                              >
+                                <Maximize2 className="w-3 h-3" />
+                                <span>Fullscreen</span>
+                              </button>
+                            </div>
+                            <div
+                              className={`grid gap-2.5 ${
+                                ev.winnerAnnouncementMedias.length === 1
+                                  ? 'grid-cols-1'
+                                  : 'grid-cols-1 sm:grid-cols-2'
+                              }`}
+                            >
+                              {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
+                                <button
+                                  key={`sel-win-media-${ev.id}-${mIdx}`}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEnlargedPhoto({
+                                      url: mUrl,
+                                      title: `${ev.title} - Winner List & Graphics (${mIdx + 1}/${ev.winnerAnnouncementMedias!.length})`,
+                                      photos: ev.winnerAnnouncementMedias!,
+                                      currentIndex: mIdx
+                                    });
+                                  }}
+                                  className="group/photo relative w-full overflow-hidden rounded-xl border border-amber-300/80 dark:border-amber-700/80 bg-white/95 dark:bg-slate-900/80 p-1 shadow-2xs hover:shadow-md transition-all cursor-pointer"
+                                >
+                                  <img
+                                    src={mUrl}
+                                    alt={`Winner List & Graphic ${mIdx + 1}`}
+                                    className="w-full max-h-[300px] object-contain rounded-lg mx-auto transition-transform duration-200 group-hover/photo:scale-[1.015]"
+                                  />
+                                  <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-slate-900/75 text-white backdrop-blur-xs">
+                                    <Maximize2 className="w-2.5 h-2.5" />
+                                    <span>Tap to zoom</span>
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -11985,10 +12172,15 @@ export default function App() {
 
                     {/* Winner Announcement Media Photos */}
                     <div className="space-y-2 pt-2 border-t border-yellow-200/60 dark:border-yellow-800/60">
-                      <div className="flex items-center justify-between">
-                        <label className="block text-[11px] font-bold text-yellow-950 dark:text-yellow-200">
-                          Winner Announcement Media Photos ({formWinnerAnnouncementMedias.length})
-                        </label>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div>
+                          <label className="block text-[11px] font-bold text-yellow-950 dark:text-yellow-200">
+                            Winner Announcement Media Photos ({formWinnerAnnouncementMedias.length})
+                          </label>
+                          <p className="text-[10px] font-semibold text-yellow-800/85 dark:text-yellow-300/80">
+                            Automatically synced to Event Posters &amp; Photo Media as well
+                          </p>
+                        </div>
                         {formWinnerAnnouncementMedias.length > 0 && (
                           <button
                             type="button"
@@ -16686,9 +16878,11 @@ export default function App() {
                   </div>
                 )}
 
+                {(regInfo.hasReg || purchasingInfo.hasPurchasing || winnerInfo.hasWinner) && (
+                  <div className="flex flex-col gap-5">
                 {/* 2. Registration Callout if applicable */}
                 {regInfo.hasReg && (
-                  <div id="extended-reader-registration" className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-3">
+                  <div id="extended-reader-registration" className={`${regInfo.status === 'closed' ? 'order-6' : 'order-2'} p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-3`}>
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -16774,7 +16968,7 @@ export default function App() {
 
                 {/* 3. Purchasing / Top Spender Callout if applicable */}
                 {purchasingInfo.hasPurchasing && (
-                  <div id="extended-reader-purchasing" className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/50 dark:via-orange-950/40 dark:to-purple-950/30 border border-amber-300/80 dark:border-amber-700 space-y-3">
+                  <div id="extended-reader-purchasing" className={`${purchasingInfo.status === 'closed' ? 'order-7' : 'order-3'} p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/50 dark:via-orange-950/40 dark:to-purple-950/30 border border-amber-300/80 dark:border-amber-700 space-y-3`}>
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -16893,7 +17087,7 @@ export default function App() {
 
                 {/* 4. Winner Announcement Callout if applicable */}
                 {winnerInfo.hasWinner && (
-                  <div id="extended-reader-winner" className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-yellow-50/95 via-amber-50/80 to-sky-50/70 dark:from-yellow-950/50 dark:via-amber-950/40 dark:to-sky-950/30 border border-yellow-300/80 dark:border-yellow-700 space-y-3">
+                  <div id="extended-reader-winner" className={`${winnerInfo.status === 'today' ? 'order-1' : winnerInfo.status === 'upcoming' ? 'order-4' : 'order-5'} p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-yellow-50/95 via-amber-50/80 to-sky-50/70 dark:from-yellow-950/50 dark:via-amber-950/40 dark:to-sky-950/30 border border-yellow-300/80 dark:border-yellow-700 space-y-3`}>
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -16959,21 +17153,64 @@ export default function App() {
 
                     {/* Winner Medias in Reader */}
                     {ev.winnerAnnouncementMedias && ev.winnerAnnouncementMedias.length > 0 && (
-                      <div className="pt-2 border-t border-yellow-200/60 dark:border-yellow-800/60 flex items-center gap-2 overflow-x-auto py-1">
-                        <span className="text-[11px] font-bold text-yellow-950 dark:text-yellow-200 shrink-0">
-                          Winner Graphics & Seat Lists:
-                        </span>
-                        {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
-                          <img
-                            key={mIdx}
-                            src={mUrl}
-                            alt={`Winner List Graphic ${mIdx + 1}`}
-                            onClick={() => setEnlargedPhoto({ url: mUrl, title: `${ev.title} - Winner List Graphic ${mIdx + 1}`, photos: ev.winnerAnnouncementMedias!, currentIndex: mIdx })}
-                            className="w-12 h-12 object-cover rounded-lg border border-yellow-300 dark:border-yellow-700 cursor-pointer shadow-2xs hover:scale-105 transition-transform"
-                          />
-                        ))}
+                      <div className="pt-3 border-t border-yellow-200/70 dark:border-yellow-800/60 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-yellow-950 dark:text-yellow-200">
+                            👑 Winner Graphics & Seat Lists ({ev.winnerAnnouncementMedias.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEnlargedPhoto({
+                                url: ev.winnerAnnouncementMedias![0],
+                                title: `${ev.title} - Winner List Graphic (1/${ev.winnerAnnouncementMedias!.length})`,
+                                photos: ev.winnerAnnouncementMedias!,
+                                currentIndex: 0
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-yellow-800 dark:text-yellow-300 hover:underline cursor-pointer"
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                            <span>View Fullscreen</span>
+                          </button>
+                        </div>
+                        <div
+                          className={`grid gap-3 ${
+                            ev.winnerAnnouncementMedias.length === 1
+                              ? 'grid-cols-1'
+                              : 'grid-cols-1 sm:grid-cols-2'
+                          }`}
+                        >
+                          {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
+                            <button
+                              key={mIdx}
+                              type="button"
+                              onClick={() =>
+                                setEnlargedPhoto({
+                                  url: mUrl,
+                                  title: `${ev.title} - Winner List Graphic (${mIdx + 1}/${ev.winnerAnnouncementMedias!.length})`,
+                                  photos: ev.winnerAnnouncementMedias!,
+                                  currentIndex: mIdx
+                                })
+                              }
+                              className="group relative w-full overflow-hidden rounded-2xl border-2 border-yellow-300/80 dark:border-yellow-700/80 bg-white/95 dark:bg-slate-900/80 p-1.5 shadow-xs hover:shadow-md transition-all cursor-pointer"
+                            >
+                              <img
+                                src={mUrl}
+                                alt={`Winner List Graphic ${mIdx + 1}`}
+                                className="w-full max-h-[380px] object-contain rounded-xl mx-auto transition-transform duration-200 group-hover:scale-[1.015]"
+                              />
+                              <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900/75 text-white backdrop-blur-xs">
+                                <Maximize2 className="w-2.5 h-2.5" />
+                                <span>Tap to zoom</span>
+                              </span>
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     )}
+                  </div>
+                )}
                   </div>
                 )}
 
