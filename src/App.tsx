@@ -8850,69 +8850,6 @@ export default function App() {
                             </a>
                           )}
                         </div>
-
-                        {ev.winnerAnnouncementMedias && ev.winnerAnnouncementMedias.length > 0 && (
-                          <div
-                            className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] font-extrabold text-[#1A3668] dark:text-amber-200">
-                                👑 Winner List & Graphics ({ev.winnerAnnouncementMedias.length})
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEnlargedPhoto({
-                                    url: ev.winnerAnnouncementMedias![0],
-                                    title: `${ev.title} - Winner List & Graphics (1/${ev.winnerAnnouncementMedias!.length})`,
-                                    photos: ev.winnerAnnouncementMedias!,
-                                    currentIndex: 0
-                                  });
-                                }}
-                                className="inline-flex items-center gap-1 text-[10.5px] font-bold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
-                              >
-                                <Maximize2 className="w-3 h-3" />
-                                <span>Fullscreen</span>
-                              </button>
-                            </div>
-                            <div
-                              className={`grid gap-2.5 ${
-                                ev.winnerAnnouncementMedias.length === 1
-                                  ? 'grid-cols-1'
-                                  : 'grid-cols-1 sm:grid-cols-2'
-                              }`}
-                            >
-                              {ev.winnerAnnouncementMedias.map((mUrl, mIdx) => (
-                                <button
-                                  key={`sel-win-media-${ev.id}-${mIdx}`}
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setEnlargedPhoto({
-                                      url: mUrl,
-                                      title: `${ev.title} - Winner List & Graphics (${mIdx + 1}/${ev.winnerAnnouncementMedias!.length})`,
-                                      photos: ev.winnerAnnouncementMedias!,
-                                      currentIndex: mIdx
-                                    });
-                                  }}
-                                  className="group/photo relative w-full overflow-hidden rounded-xl border border-amber-300/80 dark:border-amber-700/80 bg-white/95 dark:bg-slate-900/80 p-1 shadow-2xs hover:shadow-md transition-all cursor-pointer"
-                                >
-                                  <img
-                                    src={mUrl}
-                                    alt={`Winner List & Graphic ${mIdx + 1}`}
-                                    className="w-full max-h-[300px] object-contain rounded-lg mx-auto transition-transform duration-200 group-hover/photo:scale-[1.015]"
-                                  />
-                                  <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-slate-900/75 text-white backdrop-blur-xs">
-                                    <Maximize2 className="w-2.5 h-2.5" />
-                                    <span>Tap to zoom</span>
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
                       </div>
                     );
                   })}
