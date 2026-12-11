@@ -2118,7 +2118,7 @@ export default function App() {
       document.body.classList.add('dark');
       root.style.colorScheme = 'dark';
       if (csMeta) csMeta.setAttribute('content', 'dark');
-      if (tcMeta) tcMeta.setAttribute('content', '#0B1120');
+      if (tcMeta) tcMeta.setAttribute('content', '#15202B');
     } else {
       root.classList.remove('dark');
       document.body.classList.remove('dark');
@@ -7240,11 +7240,11 @@ export default function App() {
   return (
     <div
       className={`min-h-screen w-full flex flex-col items-center pb-32 sm:pb-36 md:pb-40 landscape:pb-28 md:landscape:pb-36 lg:landscape:pb-40 px-2.5 sm:px-6 lg:px-8 pt-3 sm:pt-5 landscape:pt-3 select-none sm:select-auto relative transition-colors duration-300 ${
-        isDarkMode ? 'dark text-[#F8FAFC]' : 'text-[#1A3668]'
+        isDarkMode ? 'dark text-[#F7F9F9]' : 'text-[#1A3668]'
       }`}
       style={{
         background: isDarkMode
-          ? 'linear-gradient(180deg, #0B1120 0%, #0F172A 48%, #111827 100%)'
+          ? 'linear-gradient(180deg, #15202B 0%, #172431 50%, #131E29 100%)'
           : 'linear-gradient(135deg, #F3E8FF 0%, #E0F2FE 50%, #ECFDF5 100%)',
         fontFamily: "'Quicksand', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif"
       }}
