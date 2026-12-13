@@ -233,6 +233,7 @@ export interface ScheduleEvent {
   registrationMedias?: string[]; // Registration posters, tier charts, seating map
   // Purchasing / Top Spender Period Fields
   hasPurchasingPeriod?: boolean;
+  purchasingAvailability?: 'available' | 'sold_out'; // Stock / slot availability status
   purchasingStartDate?: string; // YYYY-MM-DD
   purchasingStartTime?: string; // e.g. 10:00 AM or 10:00
   purchasingEndDate?: string; // YYYY-MM-DD
@@ -1457,7 +1458,9 @@ export const formatRegistrationSchedule = (ev: ScheduleEvent, is12h: boolean): s
 
 export interface PurchasingStatusInfo {
   hasPurchasing: boolean;
-  status: 'open' | 'upcoming' | 'closed' | 'none';
+  status: 'open' | 'upcoming' | 'closed' | 'sold_out' | 'none';
+  availability: 'available' | 'sold_out';
+  isSoldOut: boolean;
   statusLabel: string;
   badgeBg: string;
   badgeText: string;
@@ -1473,10 +1476,29 @@ export const getPurchasingStatusInfo = (
     return {
       hasPurchasing: false,
       status: 'none',
+      availability: 'available',
+      isSoldOut: false,
       statusLabel: '',
       badgeBg: '',
       badgeText: '',
       badgeBorder: ''
+    };
+  }
+
+  const availability: 'available' | 'sold_out' =
+    ev.purchasingAvailability === 'sold_out' ? 'sold_out' : 'available';
+  const isSoldOut = availability === 'sold_out';
+
+  if (isSoldOut) {
+    return {
+      hasPurchasing: true,
+      status: 'sold_out',
+      availability: 'sold_out',
+      isSoldOut: true,
+      statusLabel: 'Sold Out',
+      badgeBg: 'bg-red-100 dark:bg-red-950/80',
+      badgeText: 'text-red-700 dark:text-red-300',
+      badgeBorder: 'border-red-300 dark:border-red-700'
     };
   }
 
@@ -1501,6 +1523,8 @@ export const getPurchasingStatusInfo = (
     return {
       hasPurchasing: true,
       status: 'upcoming',
+      availability: 'available',
+      isSoldOut: false,
       statusLabel: 'Purchasing Starts Soon',
       badgeBg: 'bg-yellow-50 dark:bg-yellow-950/70',
       badgeText: 'text-yellow-800 dark:text-yellow-300',
@@ -1512,6 +1536,8 @@ export const getPurchasingStatusInfo = (
     return {
       hasPurchasing: true,
       status: 'closed',
+      availability: 'available',
+      isSoldOut: false,
       statusLabel: 'Purchasing Closed',
       badgeBg: 'bg-slate-100 dark:bg-slate-800',
       badgeText: 'text-slate-600 dark:text-slate-400',
@@ -1522,10 +1548,12 @@ export const getPurchasingStatusInfo = (
   return {
     hasPurchasing: true,
     status: 'open',
-    statusLabel: 'Purchasing / Top Spender OPEN',
-    badgeBg: 'bg-rose-100 dark:bg-rose-950/80',
-    badgeText: 'text-rose-800 dark:text-rose-300',
-    badgeBorder: 'border-rose-300 dark:border-rose-700'
+    availability: 'available',
+    isSoldOut: false,
+    statusLabel: 'Purchasing Open · Available',
+    badgeBg: 'bg-emerald-100 dark:bg-emerald-950/80',
+    badgeText: 'text-emerald-800 dark:text-emerald-300',
+    badgeBorder: 'border-emerald-300 dark:border-emerald-700'
   };
 };
 
@@ -3374,6 +3402,7 @@ export default function App() {
 
   // Purchasing / Top Spender Period Form State
   const [formHasPurchasing, setFormHasPurchasing] = useState<boolean>(false);
+  const [formPurchasingAvailability, setFormPurchasingAvailability] = useState<'available' | 'sold_out'>('available');
   const [formPurchasingStartDate, setFormPurchasingStartDate] = useState<string>('');
   const [formPurchasingStartTime, setFormPurchasingStartTime] = useState<string>('');
   const [formPurchasingEndDate, setFormPurchasingEndDate] = useState<string>('');
@@ -4148,7 +4177,7 @@ export default function App() {
     ev: ScheduleEvent
   ): 'active' | 'upcoming' | 'ending_soon' | 'closed' => {
     const pInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
-    if (pInfo.status === 'closed' || pInfo.status === 'none') return 'closed';
+    if (pInfo.status === 'closed' || pInfo.status === 'sold_out' || pInfo.status === 'none') return 'closed';
     if (pInfo.status === 'upcoming') return 'upcoming';
 
     const startDate = ev.purchasingStartDate || '';
@@ -4312,6 +4341,7 @@ export default function App() {
     setFormRegMedias([]);
     setFormNewRegMediaInput('');
     setFormHasPurchasing(false);
+    setFormPurchasingAvailability('available');
     setFormPurchasingStartDate('');
     setFormPurchasingStartTime(is12Hour ? '10:00 AM' : '10:00');
     setFormPurchasingEndDate('');
@@ -4432,6 +4462,7 @@ export default function App() {
     setFormNewRegMediaInput('');
     // Populate purchasing period fields
     setFormHasPurchasing(Boolean(ev.hasPurchasingPeriod || ev.purchasingStartDate));
+    setFormPurchasingAvailability(ev.purchasingAvailability === 'sold_out' ? 'sold_out' : 'available');
     setFormPurchasingStartDate(ev.purchasingStartDate || '');
     setFormPurchasingStartTime(ev.purchasingStartTime || '');
     setFormPurchasingEndDate(ev.purchasingEndDate || '');
@@ -4583,6 +4614,7 @@ export default function App() {
         registrationMedias: formHasRegistration && finalRegMediasList.length > 0 ? finalRegMediasList : undefined,
         // Purchasing / Top Spender Period Fields
         hasPurchasingPeriod: formHasPurchasing,
+        purchasingAvailability: formHasPurchasing ? formPurchasingAvailability : 'available',
         purchasingStartDate: formHasPurchasing && formPurchasingStartDate ? formPurchasingStartDate : undefined,
         purchasingStartTime: formHasPurchasing && formPurchasingStartTime.trim() ? formPurchasingStartTime.trim() : undefined,
         purchasingEndDate: formHasPurchasing && formPurchasingEndDate ? formPurchasingEndDate : undefined,
@@ -5843,7 +5875,9 @@ export default function App() {
               <span className={`text-xs font-extrabold flex items-center gap-1.5 px-3 py-1 rounded-full border shadow-2xs ${purchasingInfo.badgeBg} ${purchasingInfo.badgeText} ${purchasingInfo.badgeBorder}`}>
                 <span className={`w-2 h-2 rounded-full ${
                   purchasingInfo.status === 'open'
-                    ? 'bg-amber-500 animate-pulse'
+                    ? 'bg-emerald-500 animate-pulse'
+                    : purchasingInfo.status === 'sold_out'
+                    ? 'bg-red-500'
                     : purchasingInfo.status === 'upcoming'
                     ? 'bg-sky-500'
                     : 'bg-slate-400'
@@ -6755,13 +6789,17 @@ export default function App() {
                     )}
 
                     {/* 3. Purchasing / Top Spender Period Card */}
-                    {purchasingInfo.hasPurchasing && (
+                    {purchasingInfo.hasPurchasing && (() => {
+                      const isPurchasingInactive = purchasingInfo.status === 'closed' || purchasingInfo.status === 'sold_out';
+                      return (
                       <div
                         className={`${
-                          purchasingInfo.status === 'closed' ? 'order-7' : 'order-3'
+                          isPurchasingInactive ? 'order-7' : 'order-3'
                         } rounded-[26px] p-4.5 sm:p-5 shadow-2xs border transition-all ${
                           purchasingInfo.status === 'open'
                             ? 'bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/60 dark:via-orange-950/50 dark:to-purple-950/40 border-amber-300 dark:border-amber-700 ring-2 ring-amber-400/25'
+                            : purchasingInfo.status === 'sold_out'
+                            ? 'bg-red-50/70 dark:bg-red-950/25 border-red-200/90 dark:border-red-800/70'
                             : purchasingInfo.status === 'upcoming'
                             ? 'bg-gradient-to-br from-sky-50/90 to-indigo-50/70 dark:from-sky-950/50 dark:to-indigo-950/40 border-sky-300 dark:border-sky-700'
                             : 'bg-slate-50/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700'
@@ -6772,7 +6810,9 @@ export default function App() {
                             <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider border shadow-2xs ${purchasingInfo.badgeBg} ${purchasingInfo.badgeText} ${purchasingInfo.badgeBorder}`}>
                               <span className={`w-2 h-2 rounded-full ${
                                 purchasingInfo.status === 'open'
-                                  ? 'bg-amber-500 animate-pulse'
+                                  ? 'bg-emerald-500 animate-pulse'
+                                  : purchasingInfo.status === 'sold_out'
+                                  ? 'bg-red-500'
                                   : purchasingInfo.status === 'upcoming'
                                   ? 'bg-sky-500'
                                   : 'bg-slate-400'
@@ -6781,13 +6821,13 @@ export default function App() {
                             </span>
 
                             <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1A3668] dark:text-white">
-                              <ShoppingBag className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                              <ShoppingBag className={`w-4 h-4 ${purchasingInfo.status === 'sold_out' ? 'text-red-500 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`} />
                               <span>Purchasing / Top Spender Period</span>
                             </div>
                           </div>
 
                           <div className="flex items-center gap-2 flex-wrap">
-                            {purchasingInfo.status !== 'closed' && (
+                            {!isPurchasingInactive && (
                               <button
                                 type="button"
                                 onClick={() => openReminderModal(ev, 'purchasing')}
@@ -6809,7 +6849,7 @@ export default function App() {
                                       key={`instore-${storeLink.label}-${sIdx}`}
                                       title={storeLink.note ? `${storeLink.label} · ${storeLink.note}` : storeLink.label}
                                       className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold border shadow-2xs ${
-                                        purchasingInfo.status === 'closed'
+                                        isPurchasingInactive
                                           ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
                                           : 'bg-white dark:bg-slate-800 text-[#1A3668] dark:text-amber-100 border-amber-300 dark:border-amber-700'
                                       }`}
@@ -6834,7 +6874,7 @@ export default function App() {
                                     rel="noopener noreferrer"
                                     title={storeLink.note ? `${storeLink.label || storeLink.url} · ${storeLink.note} (${storeLink.url})` : storeLink.url}
                                     className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white shadow-xs transition-all cursor-pointer ${
-                                      purchasingInfo.status === 'closed'
+                                      isPurchasingInactive
                                         ? 'bg-slate-700 hover:bg-slate-800'
                                         : 'bg-amber-600 hover:bg-amber-700 active:scale-95'
                                     }`}
@@ -6842,7 +6882,7 @@ export default function App() {
                                     {iconKey !== 'web' && (
                                       <SocialPlatformIcon platform={storeLink.label} url={storeLink.url} className="w-4 h-4 shrink-0 rounded-[4px]" />
                                     )}
-                                    <span>{formatPurchasingLinkButtonLabel(storeLink, purchasingLinks.length, purchasingInfo.status === 'closed')}</span>
+                                    <span>{formatPurchasingLinkButtonLabel(storeLink, purchasingLinks.length, isPurchasingInactive)}</span>
                                     <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                                   </a>
                                 );
@@ -6990,7 +7030,8 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                    )}
+                      );
+                    })()}
 
                     {/* 4. Winner Announcement Card */}
                     {winnerInfo.hasWinner && (
@@ -8833,36 +8874,44 @@ export default function App() {
                           <div className="flex items-center gap-2 flex-wrap">
                             <span
                               className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
-                                phase === 'ending_soon'
-                                  ? 'bg-red-100 dark:bg-red-950/80 text-red-800 dark:text-red-300 border-red-300 dark:border-red-700'
-                                  : phase === 'active'
-                                    ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                                    : phase === 'upcoming'
-                                      ? 'bg-yellow-100 dark:bg-yellow-950/80 text-yellow-900 dark:text-yellow-300 border-yellow-300 dark:border-yellow-700'
-                                      : `${pInfo.badgeBg} ${pInfo.badgeText} ${pInfo.badgeBorder}`
+                                pInfo.status === 'sold_out'
+                                  ? 'bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 border-red-300 dark:border-red-700'
+                                  : phase === 'ending_soon'
+                                    ? 'bg-red-100 dark:bg-red-950/80 text-red-800 dark:text-red-300 border-red-300 dark:border-red-700'
+                                    : phase === 'active'
+                                      ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                                      : phase === 'upcoming'
+                                        ? 'bg-yellow-100 dark:bg-yellow-950/80 text-yellow-900 dark:text-yellow-300 border-yellow-300 dark:border-yellow-700'
+                                        : `${pInfo.badgeBg} ${pInfo.badgeText} ${pInfo.badgeBorder}`
                               }`}
                             >
                               <span
                                 className={`w-1.5 h-1.5 rounded-full ${
-                                  phase === 'ending_soon'
-                                    ? 'bg-red-500 animate-pulse'
-                                    : phase === 'active'
-                                      ? 'bg-emerald-500 animate-pulse'
-                                      : phase === 'upcoming'
-                                        ? 'bg-yellow-400 ring-1 ring-yellow-500/40'
-                                        : 'bg-slate-400'
+                                  pInfo.status === 'sold_out'
+                                    ? 'bg-red-500'
+                                    : phase === 'ending_soon'
+                                      ? 'bg-red-500 animate-pulse'
+                                      : phase === 'active'
+                                        ? 'bg-emerald-500 animate-pulse'
+                                        : phase === 'upcoming'
+                                          ? 'bg-yellow-400 ring-1 ring-yellow-500/40'
+                                          : 'bg-slate-400'
                                 }`}
                               />
                               <span>
-                                {phase === 'closed'
-                                  ? 'Purchasing Closed'
-                                  : phase === 'ending_soon'
-                                    ? 'Almost Done · Ends Soon'
-                                    : isStart && !isEnd
-                                      ? 'Purchasing Starts Today'
-                                      : isEnd && !isStart
-                                        ? 'Purchasing Ends Today'
-                                        : pInfo.statusLabel}
+                                {pInfo.status === 'sold_out'
+                                  ? 'Sold Out'
+                                  : phase === 'closed'
+                                    ? 'Purchasing Closed'
+                                    : phase === 'ending_soon'
+                                      ? 'Almost Done · Available'
+                                      : isStart && !isEnd
+                                        ? phase === 'active'
+                                          ? 'Purchasing Starts Today · Available'
+                                          : 'Purchasing Starts Today'
+                                        : isEnd && !isStart
+                                          ? 'Purchasing Ends Today · Available'
+                                          : pInfo.statusLabel}
                               </span>
                             </span>
                             <span className={`text-[11px] font-bold ${currentAccent.boxHeading} inline-flex items-center gap-1`}>
@@ -11769,18 +11818,62 @@ export default function App() {
                     </div>
                   </label>
                   {formHasPurchasing && (
-                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-200/80 dark:bg-amber-900/80 text-amber-950 dark:text-amber-200">
-                      Top Spenders Active
+                    <span
+                      className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
+                        formPurchasingAvailability === 'sold_out'
+                          ? 'bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 border-red-300 dark:border-red-700'
+                          : 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                      }`}
+                    >
+                      {formPurchasingAvailability === 'sold_out' ? 'Sold Out' : 'Available'}
                     </span>
                   )}
                 </div>
 
                 <p className="text-[11px] font-medium text-amber-900/90 dark:text-amber-300/80">
-                  Specify product purchase period, campaign store link, and mechanics for fans competing as Top Spenders or qualifying for benefits.
+                  Specify product purchase period, stock availability, campaign store links, and mechanics for fans competing as Top Spenders or qualifying for benefits.
                 </p>
 
                 {formHasPurchasing && (
                   <div className="space-y-3 pt-2 border-t border-amber-200/60 dark:border-amber-800/60">
+                    {/* Availability Status Toggle: Available vs Sold Out */}
+                    <div>
+                      <label className="block text-[11px] font-bold text-amber-950 dark:text-amber-200 mb-1.5">
+                        Availability Status
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFormPurchasingAvailability('available')}
+                          className={`flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                            formPurchasingAvailability === 'available'
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-amber-300/80 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <span className={`w-2 h-2 rounded-full ${formPurchasingAvailability === 'available' ? 'bg-white animate-pulse' : 'bg-emerald-500'}`} />
+                          <span>Available</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormPurchasingAvailability('sold_out')}
+                          className={`flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                            formPurchasingAvailability === 'sold_out'
+                              ? 'bg-red-600 text-white border-red-600 shadow-xs'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-amber-300/80 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <span className={`w-2 h-2 rounded-full ${formPurchasingAvailability === 'sold_out' ? 'bg-white' : 'bg-red-500'}`} />
+                          <span>Sold Out</span>
+                        </button>
+                      </div>
+                      {formPurchasingAvailability === 'sold_out' && (
+                        <p className="mt-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300">
+                          Fans will see a Sold Out badge and active calendar underlines will clear automatically.
+                        </p>
+                      )}
+                    </div>
+
                     {/* Purchasing Start & End Dates */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
@@ -17080,8 +17173,17 @@ export default function App() {
                 )}
 
                 {/* 3. Purchasing / Top Spender Callout if applicable */}
-                {purchasingInfo.hasPurchasing && (
-                  <div id="extended-reader-purchasing" className={`${purchasingInfo.status === 'closed' ? 'order-7' : 'order-3'} p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/50 dark:via-orange-950/40 dark:to-purple-950/30 border border-amber-300/80 dark:border-amber-700 space-y-3`}>
+                {purchasingInfo.hasPurchasing && (() => {
+                  const isPurchasingInactive = purchasingInfo.status === 'closed' || purchasingInfo.status === 'sold_out';
+                  return (
+                  <div
+                    id="extended-reader-purchasing"
+                    className={`${isPurchasingInactive ? 'order-7' : 'order-3'} p-4 sm:p-5 rounded-2xl border space-y-3 ${
+                      purchasingInfo.status === 'sold_out'
+                        ? 'bg-red-50/75 dark:bg-red-950/30 border-red-300/80 dark:border-red-800/70'
+                        : 'bg-gradient-to-br from-amber-50/95 via-orange-50/80 to-purple-50/70 dark:from-amber-950/50 dark:via-orange-950/40 dark:to-purple-950/30 border-amber-300/80 dark:border-amber-700'
+                    }`}
+                  >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -17095,7 +17197,7 @@ export default function App() {
                         </p>
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        {purchasingInfo.status !== 'closed' && (
+                        {!isPurchasingInactive && (
                           <button
                             type="button"
                             onClick={() => {
@@ -17139,7 +17241,7 @@ export default function App() {
                                 rel="noopener noreferrer"
                                 title={storeLink.note ? `${storeLink.label || storeLink.url} · ${storeLink.note} (${storeLink.url})` : storeLink.url}
                                 className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-white shadow-xs shrink-0 cursor-pointer ${
-                                  purchasingInfo.status === 'closed'
+                                  isPurchasingInactive
                                     ? 'bg-slate-700 hover:bg-slate-800'
                                     : 'bg-amber-600 hover:bg-amber-700'
                                 }`}
@@ -17147,7 +17249,7 @@ export default function App() {
                                 {iconKey !== 'web' && (
                                   <SocialPlatformIcon platform={storeLink.label} url={storeLink.url} className="w-4 h-4 shrink-0 rounded-[4px]" />
                                 )}
-                                <span>{formatPurchasingLinkButtonLabel(storeLink, purchasingLinks.length, purchasingInfo.status === 'closed')}</span>
+                                <span>{formatPurchasingLinkButtonLabel(storeLink, purchasingLinks.length, isPurchasingInactive)}</span>
                                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                               </a>
                             );
@@ -17196,7 +17298,8 @@ export default function App() {
                       </div>
                     )}
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* 4. Winner Announcement Callout if applicable */}
                 {winnerInfo.hasWinner && (
