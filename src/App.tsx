@@ -2325,6 +2325,9 @@ export default function App() {
     return toDateKey(now.getFullYear(), now.getMonth(), now.getDate());
   });
   const [showWeekOnly, setShowWeekOnly] = useState<boolean>(false);
+  const [monthPickerOpen, setMonthPickerOpen] = useState<boolean>(false);
+  const [monthPickerYear, setMonthPickerYear] = useState<number>(() => new Date().getFullYear());
+  const monthPickerRef = useRef<HTMLDivElement | null>(null);
   const [activeTab, setActiveTab] = useState<'calendar' | 'list' | 'projects' | 'fanhub' | 'appreciation'>('calendar');
   const [fanHubSubTab, setFanHubSubTab] = useState<'directory' | 'foodsupport'>('directory');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -3980,8 +3983,28 @@ export default function App() {
     setCurrentMonthDate(new Date(now.getFullYear(), now.getMonth(), 1));
     setSelectedDateStr(currentTodayStr);
     setSelectedDayActiveEventId(null);
+    setMonthPickerOpen(false);
     showToast(`Jumped to Today: ${formatDetailFullDate(currentTodayStr)} (${userLocalTimezone})`);
   };
+
+  // Close calendar month/year dropdown on outside click or Escape
+  useEffect(() => {
+    if (!monthPickerOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (monthPickerRef.current && !monthPickerRef.current.contains(event.target as Node)) {
+        setMonthPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMonthPickerOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [monthPickerOpen]);
 
   // Build Calendar Grid for Current Month
   const calendarDays = useMemo(() => {
@@ -4024,6 +4047,36 @@ export default function App() {
       (ev.members || []).some((mId) => activeMemberIds.includes(mId))
     );
   }, [events, activeMemberIds]);
+
+  // Fast per-month event counts for the open Month/Year dropdown picker
+  const monthPickerEventCounts = useMemo(() => {
+    const counts = Array<number>(12).fill(0);
+    if (!monthPickerOpen) return counts;
+    const yearPrefix = `${monthPickerYear}-`;
+    filteredEvents.forEach((ev) => {
+      if (ev.isRecurringYearly) {
+        const m = parseDateKey(ev.date).getMonth();
+        if (m >= 0 && m < 12) counts[m] += 1;
+        return;
+      }
+      const start = ev.date || '';
+      const end = ev.endDate || start;
+      if (!start) return;
+      if (start.startsWith(yearPrefix) || end.startsWith(yearPrefix)) {
+        const seenMonths = new Set<number>();
+        getDateRangeKeys(start, end).forEach((dKey) => {
+          if (dKey.startsWith(yearPrefix)) {
+            const m = Number(dKey.slice(5, 7)) - 1;
+            if (m >= 0 && m < 12) seenMonths.add(m);
+          }
+        });
+        seenMonths.forEach((m) => {
+          counts[m] += 1;
+        });
+      }
+    });
+    return counts;
+  }, [filteredEvents, monthPickerOpen, monthPickerYear]);
 
   const eventsByDate = useMemo(() => {
     const map: Record<string, ScheduleEvent[]> = {};
@@ -8052,12 +8105,131 @@ export default function App() {
                         📍 {userLocalTimezone}
                       </span>
                     </div>
-                    <h2 className="text-xl sm:text-3xl md:text-[32px] lg:text-[34px] font-black text-[#1A3668] dark:text-white leading-tight">
-                      {MONTHS[currentMonthDate.getMonth()]}
-                      {currentMonthDate.getFullYear() !== 2026
-                        ? ` '${String(currentMonthDate.getFullYear()).slice(-2)}`
-                        : ' 2026'}
-                    </h2>
+                    <div className="relative" ref={monthPickerRef}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMonthPickerYear(currentMonthDate.getFullYear());
+                          setMonthPickerOpen((prev) => !prev);
+                        }}
+                        aria-expanded={monthPickerOpen}
+                        aria-haspopup="dialog"
+                        title="Click to quickly jump to another month or year"
+                        className="group inline-flex items-center gap-1.5 sm:gap-2 rounded-2xl px-2 -mx-2 py-0.5 hover:bg-slate-100/90 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all cursor-pointer text-left"
+                      >
+                        <h2 className="text-xl sm:text-3xl md:text-[32px] lg:text-[34px] font-black text-[#1A3668] dark:text-white leading-tight">
+                          {MONTHS[currentMonthDate.getMonth()]} {currentMonthDate.getFullYear()}
+                        </h2>
+                        <ChevronDown
+                          className={`w-5 h-5 sm:w-6 sm:h-6 text-[#607494] dark:text-slate-400 group-hover:text-[#1A3668] dark:group-hover:text-white stroke-[2.6] transition-transform duration-200 ${
+                            monthPickerOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {monthPickerOpen && (
+                        <div className="absolute left-0 top-full mt-2 z-40 w-[280px] sm:w-[310px] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700 shadow-xl p-3.5 animate-in fade-in zoom-in-95 duration-150">
+                          {/* Year Selector Row */}
+                          <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-slate-100 dark:border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => setMonthPickerYear((y) => y - 1)}
+                              className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-[#1A3668] dark:text-white transition-colors cursor-pointer"
+                              aria-label="Previous Year"
+                            >
+                              <ChevronLeft className="w-4 h-4 stroke-[2.5]" />
+                            </button>
+                            <span className="text-sm sm:text-base font-black text-[#1A3668] dark:text-white tracking-tight">
+                              {monthPickerYear}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setMonthPickerYear((y) => y + 1)}
+                              className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-[#1A3668] dark:text-white transition-colors cursor-pointer"
+                              aria-label="Next Year"
+                            >
+                              <ChevronRight className="w-4 h-4 stroke-[2.5]" />
+                            </button>
+                          </div>
+
+                          {/* 12-Month Grid */}
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {SHORT_MONTHS.map((shortLabel, mIdx) => {
+                              const isCurrentDisplayed =
+                                currentMonthDate.getFullYear() === monthPickerYear &&
+                                currentMonthDate.getMonth() === mIdx;
+                              const todayDt = parseDateKey(todayDateStr);
+                              const isRealTodayMonth =
+                                todayDt.getFullYear() === monthPickerYear &&
+                                todayDt.getMonth() === mIdx;
+                              const eventCount = monthPickerEventCounts[mIdx] || 0;
+
+                              return (
+                                <button
+                                  key={shortLabel}
+                                  type="button"
+                                  onClick={() => {
+                                    setCurrentMonthDate(new Date(monthPickerYear, mIdx, 1));
+                                    if (showWeekOnly) {
+                                      const nextKey = isRealTodayMonth
+                                        ? todayDateStr
+                                        : toDateKey(monthPickerYear, mIdx, 1);
+                                      setSelectedDateStr(nextKey);
+                                      setSelectedDayActiveEventId(null);
+                                    }
+                                    setMonthPickerOpen(false);
+                                  }}
+                                  style={
+                                    isCurrentDisplayed
+                                      ? { backgroundColor: currentAccent.colorHex }
+                                      : undefined
+                                  }
+                                  className={`relative flex flex-col items-center justify-center py-2 px-1.5 rounded-xl text-xs sm:text-[13px] font-extrabold transition-all cursor-pointer ${
+                                    isCurrentDisplayed
+                                      ? 'text-white shadow-xs'
+                                      : isRealTodayMonth
+                                        ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-700 hover:bg-sky-100 dark:hover:bg-sky-900/60'
+                                        : 'text-[#1A3668] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <span>{shortLabel}</span>
+                                  {eventCount > 0 && (
+                                    <span
+                                      className={`mt-0.5 text-[9.5px] font-bold leading-none ${
+                                        isCurrentDisplayed
+                                          ? 'text-white/85'
+                                          : 'text-slate-400 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {eventCount} {eventCount === 1 ? 'event' : 'events'}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* Quick Jump Footer */}
+                          <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={handleJumpToToday}
+                              className="inline-flex items-center gap-1.5 text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                              <span>This Month</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMonthPickerOpen(false)}
+                              className="text-[11px] font-bold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                            >
+                              Close
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -8232,16 +8404,20 @@ export default function App() {
                               ? 'upcoming'
                               : null;
 
-                      // Individual member-colored underline tracks for active/upcoming purchasing timelines on this day
-                      // Past/closed campaigns do not show day-by-day gray underlines to keep past months clean.
+                      const isPastCalendarDay = cell.dateStr < todayDateStr;
+
+                      // Individual member-colored underline tracks for active/upcoming purchasing timelines on today & future dates
+                      // Past calendar days (in visitor's local timezone) & closed campaigns hide day-by-day underlines to keep the calendar clean.
                       // Sorted consistently by start date so overlapping timelines keep the same vertical lane across days.
-                      const purchasingLineEvents = (purchasingDay?.active || [])
-                        .filter((ev) => getPurchasingTimelinePhase(ev) !== 'closed')
-                        .sort(
-                          (a, b) =>
-                            (a.purchasingStartDate || '').localeCompare(b.purchasingStartDate || '') ||
-                            a.id.localeCompare(b.id)
-                        );
+                      const purchasingLineEvents = isPastCalendarDay
+                        ? []
+                        : (purchasingDay?.active || [])
+                            .filter((ev) => getPurchasingTimelinePhase(ev) !== 'closed')
+                            .sort(
+                              (a, b) =>
+                                (a.purchasingStartDate || '').localeCompare(b.purchasingStartDate || '') ||
+                                a.id.localeCompare(b.id)
+                            );
                       const getEventUnderlineStyle = (ev: ScheduleEvent): React.CSSProperties => {
                         const rawIds = Array.from(new Set(ev.members || []));
                         const orderedIds = [
