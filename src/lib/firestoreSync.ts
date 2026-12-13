@@ -15,6 +15,11 @@ import type { ScheduleEvent, AppSettings, FanMessage } from '../App';
 import type { FanClub, FoodSupportProject } from '../types/fanhub';
 import type { CareerProject, ActorProfile } from '../types/projects';
 import { getProjectChronologicalScore } from '../types/projects';
+import {
+  findCatalogProjectMatch,
+  isOldFillerPhotoUrl,
+  isLandscapeTrailerThumbUrl
+} from '../data/seaMdlCatalog';
 
 // Global Quota Exceeded state & listener registry
 let isQuotaExceeded = false;
@@ -95,6 +100,84 @@ function setRecordedSessionVisitKey(key: string): void {
   } catch {}
 }
 
+function isAiStudioHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host === '0.0.0.0'
+  ) {
+    return true;
+  }
+  if (
+    host === 'aistudio.google.com' ||
+    host.endsWith('.aistudio.google.com') ||
+    host.endsWith('.usercontent.goog') ||
+    host.endsWith('.googleusercontent.com') ||
+    host.endsWith('.webcontainer.io') ||
+    host.endsWith('.idx.google') ||
+    host.endsWith('.cloudshell.dev')
+  ) {
+    return true;
+  }
+  if (/^ais-(dev|pre)-/i.test(host)) {
+    return true;
+  }
+  if (host.endsWith('.run.app') && host.includes('ais-')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when the app is running inside Google AI Studio (embedded preview iframe,
+ * ais-dev / ais-pre Cloud Run preview URLs, localhost dev, or automated preview browser).
+ * In these environments we still READ live cloud visit counts, but NEVER increment them.
+ */
+export function isAiStudioOrPreviewEnvironment(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    if (isAiStudioHost(window.location.hostname)) {
+      return true;
+    }
+
+    // Check Chrome/Safari iframe ancestorOrigins (catches AI Studio parent frame)
+    const ancestors = window.location.ancestorOrigins;
+    if (ancestors && ancestors.length > 0) {
+      for (let i = 0; i < ancestors.length; i++) {
+        try {
+          const ancestorHost = new URL(ancestors[i]).hostname;
+          if (isAiStudioHost(ancestorHost)) return true;
+        } catch {}
+      }
+    }
+
+    // Fallback for browsers without ancestorOrigins (e.g. Firefox) when embedded in an iframe
+    const isInIframe = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+    if (isInIframe && typeof document !== 'undefined' && document.referrer) {
+      try {
+        const refHost = new URL(document.referrer).hostname;
+        if (isAiStudioHost(refHost)) return true;
+      } catch {}
+    }
+
+    // Skip automated preview/screenshot headless browsers
+    if (typeof navigator !== 'undefined' && navigator.webdriver === true) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 /**
  * DAILY REFRESHING CLOUD VISITS TRACKING
  * - 100% Cloud-backed via Firestore stats/global (never displays fake/stale local counts)
@@ -102,6 +185,7 @@ function setRecordedSessionVisitKey(key: string): void {
  * - Automatically resets today's visit count at 12:00 Midnight Philippine Time
  * - Uses an atomic Firestore transaction with monotonic date progression (slow clocks cannot roll back or wipe today's count)
  * - Never fires phantom background-tab visits at midnight; only counts active visible sessions
+ * - Excludes Google AI Studio preview/dev environments from being counted as visitors (read-only live sync)
  * - Immediately updates open tabs to 0 visits at 12:00 AM PHT until a real new visit occurs
  */
 export function startDailyVisitsTracking(
@@ -111,6 +195,7 @@ export function startDailyVisitsTracking(
   let activeTodayKey = getPhilippineDateKey();
   let isDisposed = false;
   let lastCloudData: { currentDate?: string; todayVisits?: number; totalVisits?: number } | null = null;
+  const skipVisitIncrement = isAiStudioOrPreviewEnvironment();
 
   if (isQuotaExceeded) {
     return () => {};
@@ -150,6 +235,7 @@ export function startDailyVisitsTracking(
     typeof document === 'undefined' || document.visibilityState === 'visible';
 
   const recordVisitForToday = async (key: string) => {
+    if (skipVisitIncrement || isAiStudioOrPreviewEnvironment()) return;
     if (isDisposed || isQuotaExceeded) return;
     if (!isTabVisible()) return;
     if (getRecordedSessionVisitKey() === key) return;
@@ -214,8 +300,8 @@ export function startDailyVisitsTracking(
     }
   };
 
-  // Trigger atomic cloud visit increment for this active visible page load
-  if (isTabVisible()) {
+  // Trigger atomic cloud visit increment for this active visible page load (skipped in AI Studio)
+  if (!skipVisitIncrement && isTabVisible()) {
     void recordVisitForToday(activeTodayKey);
   }
 
@@ -238,7 +324,7 @@ export function startDailyVisitsTracking(
         } else {
           lastCloudData = null;
           emitFromCloudData(null, currentTodayKey);
-          if (isTabVisible()) {
+          if (!skipVisitIncrement && isTabVisible()) {
             void recordVisitForToday(currentTodayKey);
           }
         }
@@ -264,7 +350,7 @@ export function startDailyVisitsTracking(
       activeTodayKey = freshKey;
       emitFromCloudData(lastCloudData, freshKey);
     }
-    if (isTabVisible() && getRecordedSessionVisitKey() !== freshKey) {
+    if (!skipVisitIncrement && isTabVisible() && getRecordedSessionVisitKey() !== freshKey) {
       void recordVisitForToday(freshKey);
     }
   };
@@ -1549,8 +1635,31 @@ export function subscribeToCareerProjects(
     (snapshot) => {
       const loaded: CareerProject[] = [];
       snapshot.forEach((d) => {
-        const data = d.data() as CareerProject;
-        if (data && data.title) {
+        const raw = d.data() as CareerProject;
+        if (raw && raw.title) {
+          const data: CareerProject = { ...raw, id: d.id };
+          const isBrand = data.category === 'owned_brands' || data.category === 'partner_brands';
+          if (!isBrand) {
+            const catalogMatch = findCatalogProjectMatch(data);
+            const rawMedia = Array.isArray(data.mediaPhotos) ? data.mediaPhotos : [];
+            const cleanedMedia = rawMedia.filter(
+              (u) => !isOldFillerPhotoUrl(u) && !(catalogMatch && isLandscapeTrailerThumbUrl(u))
+            );
+            const needsCatalogPoster =
+              Boolean(catalogMatch) &&
+              (isOldFillerPhotoUrl(data.imageUrl) || isLandscapeTrailerThumbUrl(data.imageUrl));
+
+            if (needsCatalogPoster && catalogMatch) {
+              data.imageUrl = catalogMatch.imageUrl;
+              data.mediaPhotos =
+                cleanedMedia.length > 0 ? cleanedMedia : catalogMatch.mediaPhotos || [catalogMatch.imageUrl];
+            } else if (isOldFillerPhotoUrl(data.imageUrl) || cleanedMedia.length !== rawMedia.length) {
+              data.mediaPhotos = cleanedMedia;
+              data.imageUrl = isOldFillerPhotoUrl(data.imageUrl)
+                ? cleanedMedia[0] || ''
+                : data.imageUrl;
+            }
+          }
           loaded.push(data);
         }
       });
@@ -1604,6 +1713,155 @@ export async function deleteCareerProjectFromFirestore(projectId: string): Promi
     } else {
       console.warn('Could not delete career project from Firestore:', err);
     }
+  }
+}
+
+let catalogSyncInFlightOrDone = false;
+
+const normalizeTitleForSync = (title?: string): string =>
+  (title || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * One-time automatic sync & portrait-poster upgrade for Sea Tawinan & Jimmy Jitaraphol's
+ * shows & guest appearances. Guarded by Firestore sentinel `settings/mdl_jimmysea_catalog_v3`
+ * so it runs ONCE, replaces any old filler/landscape thumbnails with vertical portrait posters,
+ * strips MyDramaList website URLs, and never resurrects shows the user already deleted.
+ */
+export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]): Promise<number> {
+  if (catalogSyncInFlightOrDone || isQuotaExceeded) return 0;
+  catalogSyncInFlightOrDone = true;
+
+  try {
+    const sentinelV3Ref = doc(db, 'settings', 'mdl_jimmysea_catalog_v3');
+    const sentinelV3Snap = await getDoc(sentinelV3Ref);
+    if (sentinelV3Snap.exists() && sentinelV3Snap.data()?.synced === true) {
+      return 0;
+    }
+
+    // Check if v2 already seeded missing items previously; if so, do NOT re-add shows the user deleted!
+    const sentinelV2Snap = await getDoc(doc(db, 'settings', 'mdl_jimmysea_catalog_v2')).catch(() => null);
+    const alreadySeededInV2 = Boolean(sentinelV2Snap?.exists() && sentinelV2Snap.data()?.synced === true);
+
+    const existingSnap = await getDocs(collection(db, 'career_projects'));
+    const byId = new Map<string, { docId: string; data: CareerProject }>();
+    const byTitle = new Map<string, { docId: string; data: CareerProject }>();
+
+    existingSnap.forEach((d) => {
+      const data = { ...(d.data() as CareerProject), id: d.id };
+      byId.set(d.id, { docId: d.id, data });
+      const titleKey = normalizeTitleForSync(data.title);
+      if (titleKey) byTitle.set(titleKey, { docId: d.id, data });
+      const engKey = normalizeTitleForSync(data.englishTitle);
+      if (engKey) byTitle.set(engKey, { docId: d.id, data });
+    });
+
+    const nowIso = new Date().toISOString();
+    const writeTasks: Array<Promise<void>> = [];
+
+    for (const item of catalogProjects) {
+      const match =
+        byId.get(item.id) ||
+        byTitle.get(normalizeTitleForSync(item.title)) ||
+        byTitle.get(normalizeTitleForSync(item.englishTitle));
+
+      if (!match) {
+        if (!alreadySeededInV2) {
+          const cleanNew = sanitizeForFirestore({
+            ...item,
+            updatedAt: nowIso
+          });
+          writeTasks.push(setDoc(doc(db, 'career_projects', item.id), cleanNew));
+        }
+      } else {
+        const existing = match.data;
+        const rawMedia = Array.isArray(existing.mediaPhotos) ? existing.mediaPhotos : [];
+        const hasFillerOrLandscapeImg =
+          isOldFillerPhotoUrl(existing.imageUrl) ||
+          isLandscapeTrailerThumbUrl(existing.imageUrl) ||
+          rawMedia.some((u) => isOldFillerPhotoUrl(u) || isLandscapeTrailerThumbUrl(u));
+        const hasMdlWebsite =
+          typeof existing.officialWebsiteUrl === 'string' &&
+          existing.officialWebsiteUrl.toLowerCase().includes('mydramalist.com');
+        const hasMdlWatchLink =
+          Array.isArray(existing.watchLinks) &&
+          existing.watchLinks.some(
+            (w) =>
+              (w.url || '').toLowerCase().includes('mydramalist.com') ||
+              (w.platform || '').toLowerCase().includes('mydramalist')
+          );
+        const isLegacyMdlDoc = match.docId.startsWith('proj-mdl-sea-');
+
+        if (hasFillerOrLandscapeImg || hasMdlWebsite || hasMdlWatchLink) {
+          const filteredWatchLinks = (existing.watchLinks || []).filter(
+            (w) =>
+              !(w.url || '').toLowerCase().includes('mydramalist.com') &&
+              !(w.platform || '').toLowerCase().includes('mydramalist')
+          );
+          const nextWatchLinks =
+            filteredWatchLinks.length > 0 ? filteredWatchLinks : item.watchLinks || [];
+          const keptCustomPhotos = rawMedia.filter(
+            (u) => !isOldFillerPhotoUrl(u) && !isLandscapeTrailerThumbUrl(u)
+          );
+          const primaryNeedsPortrait =
+            isOldFillerPhotoUrl(existing.imageUrl) || isLandscapeTrailerThumbUrl(existing.imageUrl);
+          const nextImageUrl = primaryNeedsPortrait ? item.imageUrl : existing.imageUrl;
+          const nextMediaPhotos =
+            keptCustomPhotos.length > 0
+              ? keptCustomPhotos
+              : item.mediaPhotos || (item.imageUrl ? [item.imageUrl] : []);
+
+          const upgraded: CareerProject = {
+            ...existing,
+            id: match.docId,
+            imageUrl: nextImageUrl,
+            mediaPhotos: nextMediaPhotos,
+            officialWebsiteUrl: hasMdlWebsite ? '' : existing.officialWebsiteUrl,
+            watchLinks: nextWatchLinks,
+            ...(isLegacyMdlDoc && item.artist === 'jimmysea'
+              ? {
+                  artist: 'jimmysea',
+                  role: item.role,
+                  jimmyRole: item.jimmyRole,
+                  seaRole: item.seaRole,
+                  description: item.description,
+                  highlight: item.highlight
+                }
+              : {}),
+            updatedAt: nowIso
+          };
+          writeTasks.push(
+            setDoc(doc(db, 'career_projects', match.docId), sanitizeForFirestore(upgraded), {
+              merge: true
+            })
+          );
+        }
+      }
+    }
+
+    if (writeTasks.length > 0) {
+      await Promise.all(writeTasks);
+    }
+
+    await setDoc(
+      sentinelV3Ref,
+      {
+        synced: true,
+        version: 3,
+        changedCount: writeTasks.length,
+        updatedAt: nowIso
+      },
+      { merge: true }
+    );
+
+    return writeTasks.length;
+  } catch (err: any) {
+    catalogSyncInFlightOrDone = false;
+    if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
+      notifyQuotaExceeded();
+    } else {
+      console.warn('Could not run one-time JimmySea portrait catalog sync:', err);
+    }
+    return 0;
   }
 }
 

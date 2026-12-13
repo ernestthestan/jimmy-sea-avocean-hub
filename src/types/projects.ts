@@ -1,5 +1,6 @@
 export type ProjectCategory =
   | 'shows'
+  | 'guest_appearances'
   | 'movies'
   | 'music_videos'
   | 'partner_brands'
@@ -7,7 +8,7 @@ export type ProjectCategory =
 
 export type ProjectArtist = 'jimmysea' | 'jimmy' | 'sea' | 'avocean';
 
-export type ProjectStatus = 'released' | 'upcoming' | 'ongoing' | 'active';
+export type ProjectStatus = 'released' | 'upcoming' | 'ongoing' | 'active' | 'guest';
 
 export interface ProjectLink {
   id?: string;
@@ -63,7 +64,8 @@ export interface ProjectCategoryOption {
 
 export const PROJECT_CATEGORIES: ProjectCategoryOption[] = [
   { id: 'all', label: 'All Projects', emoji: '🌟', subLabel: 'Everything' },
-  { id: 'shows', label: 'Shows & Series', emoji: '📺', subLabel: 'Dramas & Variety' },
+  { id: 'shows', label: 'Shows & Series', emoji: '📺', subLabel: 'Main Lead Dramas & Series' },
+  { id: 'guest_appearances', label: 'Guest Appearances', emoji: '🎤', subLabel: 'Guesting & Variety' },
   { id: 'movies', label: 'Movies & Films', emoji: '🎬', subLabel: 'Theatrical & Films' },
   { id: 'music_videos', label: 'Music Videos', emoji: '🎵', subLabel: 'OSTs & Singles' },
   { id: 'owned_brands', label: 'Owned Brands', emoji: '👑', subLabel: 'Personal Ventures' },

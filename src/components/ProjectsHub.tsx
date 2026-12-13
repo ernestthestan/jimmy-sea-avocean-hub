@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Film,
   Tv,
+  Mic,
   Music,
   ShoppingBag,
   Sparkles,
@@ -46,12 +47,18 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
-  Copy
+  Copy,
+  AlertTriangle
 } from 'lucide-react';
 import type { CareerProject, ProjectCategory, ProjectArtist, ProjectStatus, ProjectLink, ActorProfile } from '../types/projects';
 import { PROJECT_CATEGORIES, getProjectChronologicalScore } from '../types/projects';
 import { INITIAL_ACTOR_PROFILES } from '../data/initialActorProfiles';
-import { subscribeToActorProfiles, saveActorProfilesToFirestore } from '../lib/firestoreSync';
+import { JIMMY_SEA_CATALOG, isOldFillerPhotoUrl } from '../data/seaMdlCatalog';
+import {
+  subscribeToActorProfiles,
+  saveActorProfilesToFirestore,
+  syncJimmySeaCatalogOnce
+} from '../lib/firestoreSync';
 import { TRANSLATION_LANGUAGES, translateText } from '../lib/translateService';
 import { compressImageFile } from '../lib/imageCompression';
 import { OfficialHashtagPicker } from './OfficialHashtagPicker';
@@ -1143,10 +1150,13 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       return true;
     });
 
+    const getEffCat = (p: CareerProject): ProjectCategory =>
+      p.category === 'guest_appearances' || p.status === 'guest' ? 'guest_appearances' : p.category;
+
     const counts: Record<string, number> = { all: memberFiltered.length };
     PROJECT_CATEGORIES.forEach((cat) => {
       if (cat.id !== 'all') {
-        counts[cat.id] = memberFiltered.filter((p) => p.category === cat.id).length;
+        counts[cat.id] = memberFiltered.filter((p) => getEffCat(p) === cat.id).length;
       }
     });
     return counts;
@@ -1154,6 +1164,12 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
   // Sorting Order State ('newest' = newest on left, 'oldest' = oldest on left, 'az' = alphabetical)
   const [projectSortOrder, setProjectSortOrder] = useState<'newest' | 'oldest' | 'az'>('newest');
+
+  // Helper to separate Guest Appearances cleanly from Main-Lead Shows & Series
+  const isGuestProj = (p: CareerProject) =>
+    p.category === 'guest_appearances' || p.status === 'guest';
+  const getEffectiveCategory = (p: CareerProject): ProjectCategory =>
+    isGuestProj(p) ? 'guest_appearances' : p.category;
 
   // Filtered, searched and chronologically sorted projects
   const filteredProjects = useMemo(() => {
@@ -1173,8 +1189,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         }
       }
 
-      // 2. Category filter
-      if (selectedCategory !== 'all' && p.category !== selectedCategory) {
+      // 2. Category filter (strictly separates Main-Lead Shows & Series from Guest Appearances)
+      if (selectedCategory !== 'all' && getEffectiveCategory(p) !== selectedCategory) {
         return false;
       }
 
@@ -1216,7 +1232,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   }, [projects, currentMemberIds, selectedCategory, searchQuery, projectSortOrder]);
 
   // Status Filter State ('all' | 'upcoming' | 'airing' | 'active' | 'past')
-  const [selectedStatus, setSelectedStatus] = useState<'all' | 'upcoming' | 'airing' | 'active' | 'past'>('all');
+  const [selectedStatus, setSelectedStatus] = useState<'all' | 'upcoming' | 'airing' | 'active' | 'past' | 'guest'>('all');
 
   // Grid Columns Layout Preference ('3' | '2' | 'auto')
   const [projectGridColumns, setProjectGridColumns] = useState<'3' | '2' | 'auto'>(() => {
@@ -1266,14 +1282,20 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     [filteredProjects]
   );
 
-  // Past television/film projects
+  // Guest appearances: Variety shows, talk shows, or series where they appeared as guests
+  const guestShows = useMemo(
+    () => filteredProjects.filter((p) => !isBrandProj(p) && isGuestProj(p)),
+    [filteredProjects]
+  );
+
+  // Past television/film projects (excludes guest appearances so they stay cleanly separated)
   const pastShows = useMemo(
     () =>
       filteredProjects.filter(
         (p) =>
           !isBrandProj(p) &&
           (p.status === 'released' ||
-            (p.status !== 'upcoming' && p.status !== 'ongoing' && p.status !== 'active'))
+            (p.status !== 'upcoming' && p.status !== 'ongoing' && p.status !== 'active' && p.status !== 'guest'))
       ),
     [filteredProjects]
   );
@@ -1295,7 +1317,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       filteredProjects.filter(
         (p) =>
           p.status === 'released' ||
-          (p.status !== 'upcoming' && p.status !== 'ongoing' && p.status !== 'active')
+          (p.status !== 'upcoming' && p.status !== 'ongoing' && p.status !== 'active' && p.status !== 'guest')
       ),
     [filteredProjects]
   );
@@ -1321,12 +1343,16 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     setFormDirector('');
     setFormYear('2023–2024');
     setFormFilmedPeriod('');
-    setFormStatus(initialCategory === 'owned_brands' || initialCategory === 'partner_brands' ? 'active' : 'released');
+    setFormStatus(
+      initialCategory === 'owned_brands' || initialCategory === 'partner_brands'
+        ? 'active'
+        : initialCategory === 'guest_appearances' || selectedStatus === 'guest'
+        ? 'guest'
+        : 'released'
+    );
     setFormDescription('');
-    const isBrandInit = initialCategory === 'owned_brands' || initialCategory === 'partner_brands';
-    const sampleCover = isBrandInit ? '' : 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80';
-    setFormImageUrl(sampleCover);
-    setFormMediaPhotos(isBrandInit ? [] : [sampleCover]);
+    setFormImageUrl('');
+    setFormMediaPhotos([]);
     setFormActiveMediaIndex(0);
     setFormMediaFit('cover');
     setFormMediaOffsetY(50);
@@ -1377,7 +1403,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     const isBrandProjItem = proj.category === 'owned_brands' || proj.category === 'partner_brands';
     const resolvedBanner = proj.bannerUrl || (isBrandProjItem ? proj.imageUrl : '');
     setFormBannerUrl(resolvedBanner || '');
-    setFormCategory(proj.category);
+    setFormCategory(getEffectiveCategory(proj));
     setFormArtist(proj.artist);
 
     let resolvedJimmy = proj.jimmyRole || '';
@@ -1558,21 +1584,27 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
     const isBrand = formCategory === 'owned_brands' || formCategory === 'partner_brands';
 
-    const cleanMedia = formMediaPhotos.map((p) => p.trim()).filter(Boolean);
+    const cleanMedia = formMediaPhotos
+      .map((p) => p.trim())
+      .filter((p) => Boolean(p) && !isOldFillerPhotoUrl(p));
     const bannerToSave = isBrand
-      ? (formBannerUrl.trim() || formImageUrl.trim() || undefined)
+      ? (formBannerUrl.trim() || (!isOldFillerPhotoUrl(formImageUrl) ? formImageUrl.trim() : '') || undefined)
       : undefined;
 
+    const cleanFormImg = !isOldFillerPhotoUrl(formImageUrl) ? formImageUrl.trim() : '';
     const primaryPoster = isBrand
-      ? (bannerToSave || (cleanMedia[0] || 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80'))
-      : (cleanMedia[0] || formImageUrl.trim() || 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80');
+      ? (bannerToSave || cleanMedia[0] || '')
+      : (cleanMedia[0] || cleanFormImg || '');
+
+    const effectiveSaveCategory: ProjectCategory =
+      !isBrand && formStatus === 'guest' ? 'guest_appearances' : formCategory;
 
     const projectToSave: CareerProject = {
-      id: editingProject ? editingProject.id : `proj-${formCategory}-${Date.now()}`,
+      id: editingProject ? editingProject.id : `proj-${effectiveSaveCategory}-${Date.now()}`,
       title: formTitle.trim(),
       thaiTitle: formThaiTitle.trim() || undefined,
       englishTitle: formTitle.trim(),
-      category: formCategory,
+      category: effectiveSaveCategory,
       artist: formArtist,
       avatarUrl: formAvatarUrl.trim() || undefined,
       bannerUrl: bannerToSave,
@@ -1582,7 +1614,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       director: !isBrand ? (formDirector.trim() || undefined) : undefined,
       year: !isBrand ? (formYear.trim() || undefined) : undefined,
       filmedPeriod: !isBrand ? (formFilmedPeriod.trim() || undefined) : undefined,
-      status: formStatus,
+      status: isBrand && formStatus === 'guest' ? 'active' : formStatus,
       description: formDescription.trim(),
       imageUrl: primaryPoster,
       mediaPhotos: cleanMedia.length > 0 ? cleanMedia : (primaryPoster ? [primaryPoster] : undefined),
@@ -1608,10 +1640,17 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     setIsModalOpen(false);
   };
 
+  const [projectPendingDelete, setProjectPendingDelete] = useState<CareerProject | null>(null);
+
   const handleDelete = (proj: CareerProject) => {
-    if (window.confirm(`Are you sure you want to remove "${proj.title}" from the projects list?`)) {
-      onDeleteProject(proj.id);
-    }
+    setProjectPendingDelete(proj);
+  };
+
+  const handleConfirmDeleteProject = () => {
+    if (!projectPendingDelete) return;
+    const idToDelete = projectPendingDelete.id;
+    setProjectPendingDelete(null);
+    onDeleteProject(idToDelete);
   };
 
   const getArtistLabel = (artist: ProjectArtist) => {
@@ -1635,6 +1674,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     switch (category) {
       case 'shows':
         return <Tv className="w-3.5 h-3.5" />;
+      case 'guest_appearances':
+        return <Mic className="w-3.5 h-3.5" />;
       case 'movies':
         return <Film className="w-3.5 h-3.5" />;
       case 'music_videos':
@@ -1650,6 +1691,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     switch (category) {
       case 'shows':
         return 'Series & Shows';
+      case 'guest_appearances':
+        return 'Guest Appearance';
       case 'movies':
         return 'Movie / Film';
       case 'music_videos':
@@ -1669,6 +1712,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         return 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-bold';
       case 'shows':
         return 'bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300 border border-purple-200 dark:border-purple-800 font-bold';
+      case 'guest_appearances':
+        return 'bg-fuchsia-100 dark:bg-fuchsia-950/80 text-fuchsia-800 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-800 font-bold';
       case 'movies':
         return 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-bold';
       case 'music_videos':
@@ -1698,14 +1743,25 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       case 'ongoing':
       case 'active':
         return { label: 'Airing', color: 'bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-sky-800' };
+      case 'guest':
+        return { label: 'Guest Appearance', color: 'bg-fuchsia-100 dark:bg-fuchsia-950/80 text-fuchsia-800 dark:text-fuchsia-300 border-fuchsia-200 dark:border-fuchsia-800' };
       case 'released':
       default:
         return { label: 'Past Projects', color: 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' };
     }
   };
 
+  // One-time automatic cloud sync for Sea Tawinan & Jimmy Jitaraphol's shows & guest appearances.
+  // Guarded in Firestore by `settings/mdl_jimmysea_catalog_v2` so deleted shows never reappear.
+  useEffect(() => {
+    void syncJimmySeaCatalogOnce(JIMMY_SEA_CATALOG.map((item) => item.project));
+  }, []);
+
   const isAnyProjectsModalOpen = Boolean(
-    (isModalOpen && canEdit) || lightboxImageUrl || editingActorProfile
+    (isModalOpen && canEdit) ||
+      (projectPendingDelete && canEdit) ||
+      lightboxImageUrl ||
+      editingActorProfile
   );
 
   useModalPerformanceLock(isAnyProjectsModalOpen);
@@ -2337,8 +2393,9 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
           {/* Right Action: Admin Add Button */}
           {canEdit && (
-            <div className="shrink-0 self-start md:self-auto">
+            <div className="shrink-0 self-start md:self-auto flex items-center gap-2 flex-wrap">
               <button
+                type="button"
                 onClick={openAddModal}
                 style={{ backgroundColor: currentAccent.colorHex }}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold text-white shadow-xs hover:opacity-95 cursor-pointer active:scale-95 transition-all"
@@ -2469,7 +2526,12 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                 return (
                   <button
                     key={cat.id}
-                    onClick={() => setSelectedCategory(cat.id)}
+                    onClick={() => {
+                      setSelectedCategory(cat.id);
+                      if (selectedStatus === 'guest' && cat.id !== 'all' && cat.id !== 'guest_appearances') {
+                        setSelectedStatus('all');
+                      }
+                    }}
                     style={isSelected ? { backgroundColor: currentAccent.colorHex } : {}}
                     className={`inline-flex items-center justify-between gap-2 px-3 sm:px-3.5 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-left ${
                       isSelected
@@ -2512,12 +2574,16 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                     { id: 'active', label: 'Active Brands', emoji: '🟢', count: activeBrands.length },
                     { id: 'upcoming', label: 'Upcoming', emoji: '🕒', count: upcomingProjects.length },
                     { id: 'past', label: 'Past Projects', emoji: '🎬', count: pastShows.length },
+                    { id: 'guest', label: 'Guest Appearances', emoji: '🎤', count: guestShows.length },
                   ]
                 : [
                     { id: 'all', label: 'All Projects', emoji: '✨', count: filteredProjects.length },
                     { id: 'airing', label: 'Airing', emoji: '📺', count: airingShows.length },
                     { id: 'upcoming', label: 'Upcoming', emoji: '🕒', count: upcomingShows.length },
                     { id: 'past', label: 'Past Projects', emoji: '🎬', count: pastShows.length },
+                    ...(selectedCategory === 'guest_appearances'
+                      ? [{ id: 'guest', label: 'Guest Appearances', emoji: '🎤', count: guestShows.length }]
+                      : []),
                   ];
 
               return (
@@ -2728,12 +2794,31 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                       {isViewingBrands ? nonActiveBrands.length : pastShows.length}
                     </span>
                   </button>
+
+                  {!isViewingBrands && (selectedCategory === 'all' || selectedCategory === 'guest_appearances') && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedStatus('guest')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        selectedStatus === 'guest'
+                          ? 'bg-fuchsia-600 text-white shadow-xs'
+                          : 'bg-fuchsia-50/70 dark:bg-fuchsia-950/40 text-fuchsia-800 dark:text-fuchsia-300 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-900/60 border border-fuchsia-200/60 dark:border-fuchsia-900/50'
+                      }`}
+                    >
+                      <span>🎤 Guest Appearances</span>
+                      <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${
+                        selectedStatus === 'guest' ? 'bg-white/25 text-white' : 'bg-fuchsia-200/80 dark:bg-fuchsia-900/60 text-fuchsia-900 dark:text-fuchsia-200'
+                      }`}>
+                        {guestShows.length}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="text-[11px] font-semibold text-slate-400 px-1 hidden sm:block">
                   {isViewingBrands
                     ? 'Organized: Active Brands → Upcoming → Non-Active'
-                    : 'Organized: Shows & Series → Movies → Music Videos → Brands'}
+                    : 'Organized: Shows & Series → Guest Appearances → Movies → Music Videos → Brands'}
                 </div>
               </div>
             );
@@ -3004,8 +3089,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                     : []
                   : [];
                 const showMediaList = (proj.mediaPhotos && proj.mediaPhotos.length > 0)
-                  ? proj.mediaPhotos.filter(Boolean)
-                  : [proj.imageUrl].filter(Boolean);
+                  ? proj.mediaPhotos.filter((u) => Boolean(u) && !isOldFillerPhotoUrl(u))
+                  : [proj.imageUrl].filter((u) => Boolean(u) && !isOldFillerPhotoUrl(u));
                 const mediaList = isBrand ? brandMediaList : showMediaList;
 
                 return (
@@ -3016,12 +3101,17 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                     <div>
                       {/* Poster / Cover Image (Supports Multi-Photo Gallery, Whole Photo View, Direct Click to Expand) */}
                       {(() => {
-                        const brandBannerPhoto = proj.bannerUrl || proj.imageUrl;
+                        const brandBannerPhoto = !isOldFillerPhotoUrl(proj.bannerUrl)
+                          ? proj.bannerUrl
+                          : !isOldFillerPhotoUrl(proj.imageUrl)
+                          ? proj.imageUrl
+                          : '';
                         const activeMediaIdx = (projectCardMediaIndex[proj.id] ?? 0) % (mediaList.length || 1);
-                        const ytThumb = extractYouTubeThumbnail(proj.primaryLink || proj.watchLinks?.[0]?.url);
+                        const ytThumb = isBrand ? extractYouTubeThumbnail(proj.primaryLink || proj.watchLinks?.[0]?.url) : '';
+                        const cleanPrimaryImg = !isOldFillerPhotoUrl(proj.imageUrl) ? proj.imageUrl : '';
                         const activePhoto = isBrand
                           ? (brandBannerPhoto || ytThumb || '')
-                          : (mediaList[activeMediaIdx] || proj.imageUrl || ytThumb || '');
+                          : (mediaList[activeMediaIdx] || cleanPrimaryImg || '');
                         const isContain = proj.mediaFit === 'contain' || projectPosterAspect === 'contain';
                         const focalPos = proj.mediaPosition || `center ${proj.mediaOffsetY ?? 50}%`;
 
@@ -3057,7 +3147,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                                 }));
                               }
                             }}
-                            onClick={() =>
+                            onClick={() => {
+                              if (!activePhoto) return;
                               setLightboxImageUrl({
                                 url: activePhoto,
                                 title: isBrand
@@ -3067,35 +3158,40 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                                     }`,
                                 photos: isBrand ? [activePhoto] : mediaList,
                                 currentIndex: isBrand ? 0 : activeMediaIdx
-                              })
-                            }
-                            className={`relative ${aspectClass} bg-slate-900 dark:bg-slate-950 overflow-hidden group cursor-pointer select-none transition-all focus:outline-none focus:ring-2 focus:ring-purple-500`}
-                            title={isBrand ? 'Click banner to expand in high resolution' : (mediaList.length > 1 ? 'Click poster to expand · Use Arrow Keys or buttons to switch photos' : 'Click poster to expand in high resolution')}
+                              });
+                            }}
+                            className={`relative ${aspectClass} bg-slate-900 dark:bg-[#0F1722] overflow-hidden group ${activePhoto ? 'cursor-pointer' : ''} select-none transition-all focus:outline-none focus:ring-2 focus:ring-purple-500`}
+                            title={activePhoto ? (isBrand ? 'Click banner to expand in high resolution' : (mediaList.length > 1 ? 'Click poster to expand · Use Arrow Keys or buttons to switch photos' : 'Click poster to expand in high resolution')) : primaryEnglishTitle}
                           >
                             {/* Ambient Blur Backdrop for Auto-Fit (contain) so 100% of the photo is visible without stark black bars */}
-                            {isContain && (
+                            {isContain && activePhoto && (
                               <div
                                 className="absolute inset-0 bg-cover bg-center filter blur-xl opacity-40 scale-110 pointer-events-none"
                                 style={{ backgroundImage: `url(${activePhoto})` }}
                               />
                             )}
 
-                            <img
-                              src={activePhoto}
-                              alt={primaryEnglishTitle}
-                              referrerPolicy="no-referrer"
-                              style={{ objectPosition: focalPos }}
-                              className={`w-full h-full relative z-10 transition-transform duration-500 ${
-                                isBrand
-                                  ? isContain
+                            {activePhoto ? (
+                              <img
+                                src={activePhoto}
+                                alt={primaryEnglishTitle}
+                                referrerPolicy="no-referrer"
+                                decoding="async"
+                                style={{ objectPosition: focalPos }}
+                                className={`w-full h-full relative z-10 transition-transform duration-500 ${
+                                  isContain
                                     ? 'object-contain'
                                     : 'object-cover group-hover:scale-105'
-                                  : isContain
-                                  ? 'object-contain'
-                                  : 'object-cover group-hover:scale-105'
-                              }`}
-                              loading="lazy"
-                            />
+                                }`}
+                              />
+                            ) : (
+                              <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-4 text-center bg-gradient-to-br from-slate-800 via-slate-900 to-slate-950 text-slate-400">
+                                <Film className="w-8 h-8 opacity-50" />
+                                <span className="text-xs font-bold text-slate-300 line-clamp-2">
+                                  {primaryEnglishTitle}
+                                </span>
+                              </div>
+                            )}
 
                             {/* Hover expand overlay indicator cue */}
                             <div className="absolute inset-0 z-20 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
@@ -3234,13 +3330,16 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
                       {/* Card Content Body */}
                       <div className="p-5 space-y-3">
-                        {/* Badges Row: Category, Artist & Status (For Shows, Movies & MVs) */}
-                        {!isBrand && (
+                        {/* Badges Row: Category, Artist & Status (For Shows, Guest Appearances, Movies & MVs) */}
+                        {!isBrand && (() => {
+                          const effCat = getEffectiveCategory(proj);
+                          const hideDuplicateGuestStatus = effCat === 'guest_appearances' && proj.status === 'guest';
+                          return (
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] uppercase tracking-wider shadow-2xs ${getCategoryBadgeStyle(proj.category)}`}>
-                                {getCategoryIcon(proj.category)}
-                                <span>{getCategoryBadge(proj.category)}</span>
+                              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] uppercase tracking-wider shadow-2xs ${getCategoryBadgeStyle(effCat)}`}>
+                                {getCategoryIcon(effCat)}
+                                <span>{getCategoryBadge(effCat)}</span>
                               </span>
 
                               <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-bold border shadow-2xs ${artistInfo.bg}`}>
@@ -3249,11 +3348,14 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                               </span>
                             </div>
 
-                            <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border shadow-2xs ${statusInfo.color}`}>
-                              {statusInfo.label}
-                            </span>
+                            {!hideDuplicateGuestStatus && (
+                              <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border shadow-2xs ${statusInfo.color}`}>
+                                {statusInfo.label}
+                              </span>
+                            )}
                           </div>
-                        )}
+                          );
+                        })()}
 
                         {/* Interactive Language Selector, Card Typography Zoom & Translator Bar */}
                         <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
@@ -3644,14 +3746,22 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                       {canEdit && (
                         <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-1.5">
                           <button
-                            onClick={() => openEditModal(proj)}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditModal(proj);
+                            }}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>Edit Project</span>
                           </button>
                           <button
-                            onClick={() => handleDelete(proj)}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDelete(proj);
+                            }}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -3689,9 +3799,17 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                   id: 'shows',
                   title: 'Shows & Series',
                   emoji: '📺',
-                  subtitle: 'Official television series, dramas, on-air episodes & broadcast variety',
+                  subtitle: 'Main lead dramas, official series & starring broadcast projects',
                   accentBorder: 'border-purple-400/50 dark:border-purple-700/60',
                   badgeBg: 'bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300 border-purple-200 dark:border-purple-800'
+                },
+                {
+                  id: 'guest_appearances',
+                  title: 'Guest Appearances',
+                  emoji: '🎤',
+                  subtitle: 'Variety shows, talk shows, cameos & episodes where they appeared as guests',
+                  accentBorder: 'border-fuchsia-400/50 dark:border-fuchsia-700/60',
+                  badgeBg: 'bg-fuchsia-100 dark:bg-fuchsia-950/80 text-fuchsia-800 dark:text-fuchsia-300 border-fuchsia-200 dark:border-fuchsia-800'
                 },
                 {
                   id: 'movies',
@@ -3735,7 +3853,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
               // Filter projects for each section according to status selection
               const getSectionProjects = (catId: ProjectCategory) => {
                 return filteredProjects.filter((p) => {
-                  if (p.category !== catId) return false;
+                  if (getEffectiveCategory(p) !== catId) return false;
                   if (selectedStatus === 'airing') {
                     return !isBrandProj(p) && (p.status === 'ongoing' || p.status === 'active');
                   }
@@ -3745,10 +3863,13 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                   if (selectedStatus === 'upcoming') {
                     return p.status === 'upcoming';
                   }
+                  if (selectedStatus === 'guest') {
+                    return !isBrandProj(p) && isGuestProj(p);
+                  }
                   if (selectedStatus === 'past') {
                     return (
                       p.status === 'released' ||
-                      (p.status !== 'upcoming' && p.status !== 'ongoing' && p.status !== 'active')
+                      (p.status !== 'upcoming' && p.status !== 'ongoing' && p.status !== 'active' && p.status !== 'guest')
                     );
                   }
                   return true;
@@ -3908,6 +4029,11 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                       const wasBrand = formCategory === 'owned_brands' || formCategory === 'partner_brands';
                       const isNowBrand = nextCat === 'owned_brands' || nextCat === 'partner_brands';
                       setFormCategory(nextCat);
+                      if (nextCat === 'guest_appearances' && formStatus !== 'upcoming' && formStatus !== 'ongoing') {
+                        setFormStatus('guest');
+                      } else if (nextCat !== 'guest_appearances' && formStatus === 'guest') {
+                        setFormStatus(isNowBrand ? 'active' : 'released');
+                      }
                       if (!wasBrand && isNowBrand) {
                         // When selecting a brand venture, media gallery must start completely empty
                         setFormMediaPhotos([]);
@@ -3916,15 +4042,22 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                         }
                       } else if (wasBrand && !isNowBrand) {
                         if (formMediaPhotos.length === 0) {
-                          const fallback = formBannerUrl || formImageUrl || 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80';
-                          setFormMediaPhotos([fallback]);
-                          setFormImageUrl(fallback);
+                          const existingValid = !isOldFillerPhotoUrl(formBannerUrl)
+                            ? formBannerUrl
+                            : !isOldFillerPhotoUrl(formImageUrl)
+                            ? formImageUrl
+                            : '';
+                          if (existingValid) {
+                            setFormMediaPhotos([existingValid]);
+                            setFormImageUrl(existingValid);
+                          }
                         }
                       }
                     }}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
                   >
-                    <option value="shows">📺 Shows & Series</option>
+                    <option value="shows">📺 Shows & Series (Main Lead)</option>
+                    <option value="guest_appearances">🎤 Guest Appearances (Variety / Guest Show)</option>
                     <option value="movies">🎬 Movies & Theatrical</option>
                     <option value="music_videos">🎵 Music Videos & OSTs</option>
                     <option value="partner_brands">🤝 Partner Brands (Endorsements)</option>
@@ -4311,12 +4444,19 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                     </label>
                     <select
                       value={formStatus === 'active' ? 'ongoing' : formStatus}
-                      onChange={(e) => setFormStatus(e.target.value as ProjectStatus)}
+                      onChange={(e) => {
+                        const nextStatus = e.target.value as ProjectStatus;
+                        setFormStatus(nextStatus);
+                        if (nextStatus === 'guest' && formCategory !== 'guest_appearances') {
+                          setFormCategory('guest_appearances');
+                        }
+                      }}
                       className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
                     >
                       <option value="upcoming">🕒 Upcoming</option>
                       <option value="ongoing">📺 Airing</option>
                       <option value="released">🎬 Past Projects</option>
+                      <option value="guest">🎤 Guest Appearances (Guest Show)</option>
                     </select>
                   </div>
                 </div>
@@ -6728,6 +6868,86 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* DELETE PROJECT CONFIRMATION MODAL ("Are you sure?")            */}
+      {/* ============================================================== */}
+      {projectPendingDelete && canEdit && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => setProjectPendingDelete(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-[#192734] rounded-[28px] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-6 space-y-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800/80 flex items-center justify-center shrink-0 text-rose-600 dark:text-rose-400">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="text-base sm:text-lg font-black text-[#1A3668] dark:text-white leading-snug">
+                    Are you sure you want to delete this project?
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    This will permanently remove it from the projects list for everyone.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProjectPendingDelete(null)}
+                  className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                  aria-label="Close confirmation"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-[#15202B] border border-slate-200/80 dark:border-slate-700/80">
+                {projectPendingDelete.imageUrl ? (
+                  <img
+                    src={projectPendingDelete.imageUrl}
+                    alt={projectPendingDelete.title}
+                    className="w-16 h-11 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                  />
+                ) : (
+                  <div className="w-16 h-11 rounded-xl bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0 text-slate-400">
+                    <Film className="w-5 h-5" />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-extrabold text-[#1A3668] dark:text-white truncate">
+                    {projectPendingDelete.title}
+                  </p>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {projectPendingDelete.year ? `${projectPendingDelete.year} · ` : ''}
+                    {getCategoryBadge(getEffectiveCategory(projectPendingDelete))}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setProjectPendingDelete(null)}
+                  className="px-4 py-2.5 rounded-full text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteProject}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full text-xs font-extrabold text-white bg-rose-600 hover:bg-rose-700 shadow-xs cursor-pointer active:scale-95 transition-all"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Yes, Delete Project</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
