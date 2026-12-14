@@ -54,10 +54,12 @@ import type { CareerProject, ProjectCategory, ProjectArtist, ProjectStatus, Proj
 import { PROJECT_CATEGORIES, getProjectChronologicalScore } from '../types/projects';
 import { INITIAL_ACTOR_PROFILES } from '../data/initialActorProfiles';
 import { JIMMY_SEA_CATALOG, isOldFillerPhotoUrl } from '../data/seaMdlCatalog';
+import { JIMMY_SEA_MUSIC_CATALOG } from '../data/jimmySeaMusicCatalog';
 import {
   subscribeToActorProfiles,
   saveActorProfilesToFirestore,
-  syncJimmySeaCatalogOnce
+  syncJimmySeaCatalogOnce,
+  syncJimmySeaMusicCatalogOnce
 } from '../lib/firestoreSync';
 import { TRANSLATION_LANGUAGES, translateText } from '../lib/translateService';
 import { compressImageFile } from '../lib/imageCompression';
@@ -136,7 +138,10 @@ export function extractYouTubeThumbnail(url?: string): string | null {
 interface ProjectsHubProps {
   projects: CareerProject[];
   actorProfiles?: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>;
-  onSaveActorProfiles?: (profiles: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>) => Promise<void> | void;
+  onSaveActorProfiles?: (
+    profiles: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>,
+    updatedActorId?: 'jimmy' | 'avocean' | 'sea'
+  ) => Promise<void> | void;
   canEdit: boolean;
   isOwner: boolean;
   currentAccent: {
@@ -405,7 +410,15 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         { key: 'education', text: profile.education || '' },
         { key: 'heightWeight', text: profile.heightWeight || '' },
         { key: 'venturesOrSkills', text: profile.venturesOrSkills || '' },
-        { key: 'spouse', text: profile.spouse || '' },
+        {
+          key: 'spouse',
+          text:
+            (actorId === 'avocean'
+              ? profile.parents !== undefined
+                ? profile.parents
+                : profile.spouse
+              : profile.spouse) || ''
+        },
         { key: 'zodiac', text: profile.zodiac || '' },
         { key: 'favoriteColors', text: profile.favoriteColors || '' },
         { key: 'favoriteFoods', text: profile.favoriteFoods || '' },
@@ -529,6 +542,34 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     });
   };
 
+  const compressDataUrl = (dataUrl: string, maxWidth = 640, maxHeight = 640, quality = 0.72): Promise<string> => {
+    if (!dataUrl.startsWith('data:image/')) return Promise.resolve(dataUrl);
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        let width = img.width;
+        let height = img.height;
+        if (width > maxWidth || height > maxHeight) {
+          const ratio = Math.min(maxWidth / width, maxHeight / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, target: 'avatar' | 'banner') => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
@@ -536,7 +577,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       if (target === 'avatar') {
         const compressedList: string[] = [];
         for (let i = 0; i < fileList.length; i++) {
-          const compressed = await compressImageFile(fileList[i], 900, 900, 0.85);
+          const compressed = await compressImageFile(fileList[i], 720, 720, 0.78);
           compressedList.push(compressed);
         }
         setActorFormAvatarPhotos((prev) => [...prev, ...compressedList]);
@@ -545,7 +586,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         }
         showToast(compressedList.length === 1 ? 'Avatar photo uploaded!' : `${compressedList.length} avatar photos uploaded!`);
       } else {
-        const compressed = await compressImageFile(fileList[0], 1400, 800, 0.85);
+        const compressed = await compressImageFile(fileList[0], 1100, 640, 0.78);
         setActorFormBannerPhotoUrl(compressed);
         showToast('Banner image uploaded and processed!');
       }
@@ -575,7 +616,11 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   };
 
   const handleRemoveAvatarPhoto = (idxToRemove: number) => {
-    setActorFormAvatarPhotos((prev) => prev.filter((_, idx) => idx !== idxToRemove));
+    setActorFormAvatarPhotos((prev) => {
+      const next = prev.filter((_, idx) => idx !== idxToRemove);
+      setActorFormAvatarUrl(next[0] || '');
+      return next;
+    });
     showToast('Photo removed from avatar list');
   };
 
@@ -585,6 +630,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       const copy = [...prev];
       const [item] = copy.splice(fromIdx, 1);
       copy.splice(toIdx, 0, item);
+      setActorFormAvatarUrl(copy[0] || '');
       return copy;
     });
   };
@@ -600,7 +646,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       ? [...prof.avatarPhotos]
       : (prof.avatarUrl ? [prof.avatarUrl] : []);
     setActorFormAvatarPhotos(initialPhotos);
-    setActorFormAvatarUrl(initialPhotos[0] || prof.avatarUrl || '');
+    setActorFormAvatarUrl(initialPhotos[0] || '');
     setActorFormNewAvatarUrlInput('');
     setShowBatchAvatarUrlInput(false);
     setDraftBatchAvatarUrls('');
@@ -611,7 +657,11 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     setActorFormAgency(prof.agency || '');
     setActorFormHeightWeight(prof.heightWeight || '');
     setActorFormVentures(prof.venturesOrSkills || '');
-    setActorFormSpouse(prof.parents || prof.spouse || '');
+    setActorFormSpouse(
+      prof.id === 'avocean'
+        ? (prof.parents !== undefined ? prof.parents : (prof.spouse || ''))
+        : (prof.spouse || '')
+    );
     setActorFormZodiac(prof.zodiac || '');
     setActorFormFavoriteColors(prof.favoriteColors || '');
     setActorFormFavoriteFoods(prof.favoriteFoods || '');
@@ -673,64 +723,106 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       if (actorFormNewAvatarUrlInput.trim() && !finalAvatarPhotos.includes(actorFormNewAvatarUrlInput.trim())) {
         finalAvatarPhotos.push(actorFormNewAvatarUrlInput.trim());
       }
-      if (finalAvatarPhotos.length === 0 && actorFormAvatarUrl.trim()) {
-        finalAvatarPhotos.push(actorFormAvatarUrl.trim());
-      }
       finalAvatarPhotos = finalAvatarPhotos.map((p) => p.trim()).filter(Boolean);
-      const primaryAvatar = finalAvatarPhotos[0] || actorFormAvatarUrl.trim() || editingActorProfile.avatarUrl;
+      let finalBannerPhoto = actorFormBannerPhotoUrl.trim();
+      const trimmedSpouseOrParents = actorFormSpouse.trim();
 
-      const updated: ActorProfile = {
+      const buildUpdatedProfile = (photos: string[], banner: string): ActorProfile => ({
         ...editingActorProfile,
+        id: editingActorProfile.id,
         name: actorFormName.trim(),
-        nativeName: actorFormNativeName.trim() || undefined,
-        nickname: actorFormNickname.trim() || undefined,
+        nativeName: actorFormNativeName.trim(),
+        nickname: actorFormNickname.trim(),
         roleTitle: actorFormRoleTitle.trim(),
-        highlightChip: actorFormHighlightChip.trim() || undefined,
-        avatarUrl: primaryAvatar,
-        avatarPhotos: finalAvatarPhotos.length > 0 ? finalAvatarPhotos : undefined,
-        bannerPhotoUrl: actorFormBannerPhotoUrl.trim() || undefined,
-        birthDate: actorFormBirthDate.trim() || undefined,
-        birthPlace: actorFormBirthPlace.trim() || undefined,
-        education: actorFormEducation.trim() || undefined,
-        agency: actorFormAgency.trim() || undefined,
-        heightWeight: actorFormHeightWeight.trim() || undefined,
-        venturesOrSkills: actorFormVentures.trim() || undefined,
-        spouse: actorFormSpouse.trim() || undefined,
-        parents: editingActorProfile.id === 'avocean' ? (actorFormSpouse.trim() || undefined) : undefined,
-        zodiac: actorFormZodiac.trim() || undefined,
-        favoriteColors: actorFormFavoriteColors.trim() || undefined,
-        favoriteFoods: actorFormFavoriteFoods.trim() || undefined,
+        highlightChip: actorFormHighlightChip.trim(),
+        avatarUrl: photos[0] || '',
+        avatarPhotos: photos,
+        bannerPhotoUrl: banner,
+        birthDate: actorFormBirthDate.trim(),
+        birthPlace: actorFormBirthPlace.trim(),
+        education: actorFormEducation.trim(),
+        agency: actorFormAgency.trim(),
+        heightWeight: actorFormHeightWeight.trim(),
+        venturesOrSkills: actorFormVentures.trim(),
+        spouse: trimmedSpouseOrParents,
+        parents: editingActorProfile.id === 'avocean' ? trimmedSpouseOrParents : '',
+        zodiac: actorFormZodiac.trim(),
+        favoriteColors: actorFormFavoriteColors.trim(),
+        favoriteFoods: actorFormFavoriteFoods.trim(),
         avatarPosition: `center ${actorFormAvatarOffsetY}%`,
         avatarFit: actorFormAvatarFit,
-        myDramaListUrl: undefined,
         customWebsites: actorFormCustomWebsites
           .map((w) => ({ label: w.label.trim() || 'Official Website', url: w.url.trim() }))
           .filter((w) => w.url.length > 0),
-        instagramUrl: actorFormInstagramUrl.trim() || undefined,
-        twitterUrl: actorFormTwitterUrl.trim() || undefined,
-        tiktokUrl: actorFormTiktokUrl.trim() || undefined,
+        instagramUrl: actorFormInstagramUrl.trim(),
+        twitterUrl: actorFormTwitterUrl.trim(),
+        tiktokUrl: actorFormTiktokUrl.trim(),
         bio: actorFormBio.trim(),
-        quote: actorFormQuote.trim() || undefined,
+        quote: actorFormQuote.trim(),
         titleSize: actorFormTitleSize,
         factsSize: actorFormFactsSize,
         bioSize: actorFormBioSize
-      };
+      });
+
+      let updated = buildUpdatedProfile(finalAvatarPhotos, finalBannerPhoto);
+      delete (updated as any).myDramaListUrl;
+
+      // Auto-recompress embedded base64 photos if the profile document approaches Firestore's 1 MB limit
+      const compressionSteps: Array<{ dim: number; quality: number }> = [
+        { dim: 600, quality: 0.72 },
+        { dim: 480, quality: 0.62 },
+        { dim: 360, quality: 0.52 }
+      ];
+      for (const step of compressionSteps) {
+        const sizeBytes = new TextEncoder().encode(JSON.stringify(updated)).length;
+        if (sizeBytes <= 820_000) break;
+        const hasEmbeddedImages =
+          finalAvatarPhotos.some((u) => u.startsWith('data:image/')) ||
+          finalBannerPhoto.startsWith('data:image/');
+        if (!hasEmbeddedImages) break;
+        finalAvatarPhotos = await Promise.all(
+          finalAvatarPhotos.map((u) => compressDataUrl(u, step.dim, step.dim, step.quality))
+        );
+        if (finalBannerPhoto.startsWith('data:image/')) {
+          finalBannerPhoto = await compressDataUrl(finalBannerPhoto, step.dim * 2, step.dim, step.quality);
+        }
+        updated = buildUpdatedProfile(finalAvatarPhotos, finalBannerPhoto);
+        delete (updated as any).myDramaListUrl;
+      }
 
       const nextProfiles = {
         ...actorProfiles,
         [editingActorProfile.id]: updated
       };
 
-      setActorProfiles(nextProfiles);
       if (onSaveActorProfiles) {
-        await onSaveActorProfiles(nextProfiles);
+        await onSaveActorProfiles(nextProfiles, editingActorProfile.id);
       } else {
-        await saveActorProfilesToFirestore(nextProfiles);
+        await saveActorProfilesToFirestore(nextProfiles, editingActorProfile.id);
       }
+
+      setActorProfiles(nextProfiles);
+
+      // Clear any stale cached translations for this profile card so updated text appears immediately
+      setShowingTranslatedCard((prev) => ({ ...prev, [editingActorProfile.id]: false }));
+      setActorCardTranslations((prev) => {
+        if (!prev[editingActorProfile.id]) return prev;
+        const next = { ...prev };
+        delete next[editingActorProfile.id];
+        try {
+          localStorage.setItem('avocean_actor_card_translations_v3', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
       showToast(`Saved ${updated.name}'s profile successfully!`);
       setEditingActorProfile(null);
-    } catch {
-      showToast('Could not save profile changes.');
+    } catch (err: any) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save profile changes. Please try again.';
+      showToast(msg);
     } finally {
       setIsActorSaving(false);
     }
@@ -815,6 +907,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   const [formJimmyRole, setFormJimmyRole] = useState<string>('');
   const [formSeaRole, setFormSeaRole] = useState<string>('');
   const [formDirector, setFormDirector] = useState<string>('');
+  const [formEpisodeCount, setFormEpisodeCount] = useState<string>('');
   const [formYear, setFormYear] = useState<string>('2023–2024');
   const [formFilmedPeriod, setFormFilmedPeriod] = useState<string>('');
   const [formStatus, setFormStatus] = useState<ProjectStatus>('released');
@@ -1341,7 +1434,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     setFormJimmyRole('');
     setFormSeaRole('');
     setFormDirector('');
-    setFormYear('2023–2024');
+    setFormEpisodeCount('');
+    setFormYear('');
     setFormFilmedPeriod('');
     setFormStatus(
       initialCategory === 'owned_brands' || initialCategory === 'partner_brands'
@@ -1424,6 +1518,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     setFormSeaRole(resolvedSea);
     setFormRole(resolvedRole);
     setFormDirector(proj.director || '');
+    setFormEpisodeCount(proj.episodeCount || '');
     setFormYear(proj.year || '');
     setFormFilmedPeriod(proj.filmedPeriod || '');
     setFormStatus(proj.status);
@@ -1612,6 +1707,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       jimmyRole: !isBrand ? (trimmedJimmy || undefined) : undefined,
       seaRole: !isBrand ? (trimmedSea || undefined) : undefined,
       director: !isBrand ? (formDirector.trim() || undefined) : undefined,
+      episodeCount: !isBrand ? (formEpisodeCount.trim() || undefined) : undefined,
       year: !isBrand ? (formYear.trim() || undefined) : undefined,
       filmedPeriod: !isBrand ? (formFilmedPeriod.trim() || undefined) : undefined,
       status: isBrand && formStatus === 'guest' ? 'active' : formStatus,
@@ -1751,10 +1847,11 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     }
   };
 
-  // One-time automatic cloud sync for Sea Tawinan & Jimmy Jitaraphol's shows & guest appearances.
-  // Guarded in Firestore by `settings/mdl_jimmysea_catalog_v2` so deleted shows never reappear.
+  // One-time automatic cloud sync for Jimmy, Sea & Avocean's shows, guest appearances, and music videos.
+  // Each sync is guarded by its own Firestore sentinel so deleted items never reappear.
   useEffect(() => {
     void syncJimmySeaCatalogOnce(JIMMY_SEA_CATALOG.map((item) => item.project));
+    void syncJimmySeaMusicCatalogOnce(JIMMY_SEA_MUSIC_CATALOG);
   }, []);
 
   const isAnyProjectsModalOpen = Boolean(
@@ -1817,7 +1914,13 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             const currentEducation = (isShowingTranslated && trans?.education) ? trans.education : profile.education;
             const currentStats = (isShowingTranslated && trans?.heightWeight) ? trans.heightWeight : profile.heightWeight;
             const currentVentures = (isShowingTranslated && trans?.venturesOrSkills) ? trans.venturesOrSkills : profile.venturesOrSkills;
-            const currentSpouse = (isShowingTranslated && trans?.spouse) ? trans.spouse : profile.spouse;
+            const rawSpouseOrParents =
+              key === 'avocean'
+                ? profile.parents !== undefined
+                  ? profile.parents
+                  : profile.spouse
+                : profile.spouse;
+            const currentSpouse = (isShowingTranslated && trans?.spouse) ? trans.spouse : rawSpouseOrParents;
             const currentZodiac = (isShowingTranslated && trans?.zodiac) ? trans.zodiac : profile.zodiac;
             const currentColors = (isShowingTranslated && trans?.favoriteColors) ? trans.favoriteColors : profile.favoriteColors;
             const currentFoods = (isShowingTranslated && trans?.favoriteFoods) ? trans.favoriteFoods : profile.favoriteFoods;
@@ -3117,9 +3220,12 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
                         // Aspect ratio calculation:
                         // For brands: sleek horizontal landscape banner (16:9 / 2:1, max-h 260px) matching Fan Clubs style
-                        // For television shows & movies: theatrical portrait poster (2:3 or 3:4) or 16:10 card
+                        // For brands: widescreen banner; for music singles: 1:1 square album art; for shows/movies: portrait poster
+                        const isMusicVideo = proj.category === 'music_videos';
                         const aspectClass = isBrand
                           ? 'aspect-[16/9] sm:aspect-[2/1] w-full max-h-[260px]'
+                          : isMusicVideo
+                          ? 'aspect-square'
                           : projectPosterAspect === 'poster'
                           ? 'aspect-[2/3] sm:aspect-[3/4]'
                           : projectPosterAspect === 'contain'
@@ -3522,8 +3628,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                           </div>
                         )}
 
-                        {/* Release / On-Air Period and Filmed Month / Year (Above Description / Synopsis, not for brands) */}
-                        {!isBrand && (proj.year || displayFilmedPeriod) && (
+                        {/* Release / On-Air Period, Episode Count & Filmed Month / Year (Above Description / Synopsis, not for brands) */}
+                        {!isBrand && (proj.year || proj.episodeCount || displayFilmedPeriod) && (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
                             {proj.year && (
                               <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 ${typo.meta}`}>
@@ -3531,6 +3637,18 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                                 <span>{proj.year}</span>
                               </div>
                             )}
+                            {proj.episodeCount && (() => {
+                              const rawEp = proj.episodeCount.trim();
+                              const epLabel = /^\d+$/.test(rawEp)
+                                ? `${rawEp} ${rawEp === '1' ? 'Episode' : 'Episodes'}`
+                                : rawEp;
+                              return (
+                                <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70 ${typo.meta}`}>
+                                  <Tv className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                  <span>{epLabel}</span>
+                                </div>
+                              );
+                            })()}
                             {displayFilmedPeriod && (
                               <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/70 ${typo.meta}`}>
                                 <Clapperboard className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -4411,7 +4529,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                   </select>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-[#526586] dark:text-slate-400 mb-1">
                       Release / On-Air Period
@@ -4420,7 +4538,20 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                       type="text"
                       value={formYear}
                       onChange={(e) => setFormYear(e.target.value)}
-                      placeholder="e.g. 2024–2025 or Dec 2023 – Jan 2024"
+                      placeholder="e.g. Apr 8, 2024 – May 28, 2024"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#526586] dark:text-slate-400 mb-1">
+                      Episode Count
+                    </label>
+                    <input
+                      type="text"
+                      value={formEpisodeCount}
+                      onChange={(e) => setFormEpisodeCount(e.target.value)}
+                      placeholder="e.g. 16 Episodes or 12"
                       className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
                     />
                   </div>

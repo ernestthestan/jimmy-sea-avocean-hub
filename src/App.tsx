@@ -2464,9 +2464,12 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  const handleSaveActorProfiles = async (nextProfiles: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>) => {
+  const handleSaveActorProfiles = async (
+    nextProfiles: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>,
+    updatedActorId?: 'jimmy' | 'avocean' | 'sea'
+  ) => {
+    await saveActorProfilesToFirestore(nextProfiles, updatedActorId);
     setActorProfiles(nextProfiles);
-    await saveActorProfilesToFirestore(nextProfiles);
   };
 
 

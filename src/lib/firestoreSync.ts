@@ -17,6 +17,7 @@ import type { CareerProject, ActorProfile } from '../types/projects';
 import { getProjectChronologicalScore } from '../types/projects';
 import {
   findCatalogProjectMatch,
+  findCoreShowMetadataFallback,
   isOldFillerPhotoUrl,
   isLandscapeTrailerThumbUrl
 } from '../data/seaMdlCatalog';
@@ -1659,6 +1660,38 @@ export function subscribeToCareerProjects(
                 ? cleanedMedia[0] || ''
                 : data.imageUrl;
             }
+
+            if (catalogMatch) {
+              if (!data.director?.trim() && catalogMatch.director) {
+                data.director = catalogMatch.director;
+              }
+              if (!data.episodeCount?.trim() && catalogMatch.episodeCount) {
+                data.episodeCount = catalogMatch.episodeCount;
+              }
+              if (
+                isBareYearString(data.year) &&
+                catalogMatch.year &&
+                !isBareYearString(catalogMatch.year)
+              ) {
+                data.year = catalogMatch.year;
+              }
+              if (!data.description?.trim() && catalogMatch.description) {
+                data.description = catalogMatch.description;
+              }
+            } else {
+              const coreFallback = findCoreShowMetadataFallback(data);
+              if (coreFallback) {
+                if (!data.director?.trim() && coreFallback.director) {
+                  data.director = coreFallback.director;
+                }
+                if (!data.episodeCount?.trim() && coreFallback.episodeCount) {
+                  data.episodeCount = coreFallback.episodeCount;
+                }
+                if (isBareYearString(data.year) && coreFallback.year) {
+                  data.year = coreFallback.year;
+                }
+              }
+            }
           }
           loaded.push(data);
         }
@@ -1721,26 +1754,37 @@ let catalogSyncInFlightOrDone = false;
 const normalizeTitleForSync = (title?: string): string =>
   (title || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
+const isBareYearString = (value?: string): boolean => {
+  if (!value || !value.trim()) return true;
+  return /^\d{4}(\s*[–-]\s*\d{4})?$/.test(value.trim());
+};
+
 /**
- * One-time automatic sync & portrait-poster upgrade for Sea Tawinan & Jimmy Jitaraphol's
- * shows & guest appearances. Guarded by Firestore sentinel `settings/mdl_jimmysea_catalog_v3`
- * so it runs ONCE, replaces any old filler/landscape thumbnails with vertical portrait posters,
- * strips MyDramaList website URLs, and never resurrects shows the user already deleted.
+ * One-time automatic sync & full-metadata upgrade for Sea Tawinan & Jimmy Jitaraphol's
+ * shows & guest appearances. Guarded by Firestore sentinel `settings/mdl_jimmysea_catalog_v4`
+ * so it runs ONCE, upgrades portrait posters, exact On-Air Periods, Directors, Episode Counts,
+ * and full official synopses, strips MyDramaList website URLs, and never resurrects deleted shows.
  */
 export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]): Promise<number> {
   if (catalogSyncInFlightOrDone || isQuotaExceeded) return 0;
   catalogSyncInFlightOrDone = true;
 
   try {
-    const sentinelV3Ref = doc(db, 'settings', 'mdl_jimmysea_catalog_v3');
-    const sentinelV3Snap = await getDoc(sentinelV3Ref);
-    if (sentinelV3Snap.exists() && sentinelV3Snap.data()?.synced === true) {
+    const sentinelV4Ref = doc(db, 'settings', 'mdl_jimmysea_catalog_v4');
+    const sentinelV4Snap = await getDoc(sentinelV4Ref);
+    if (sentinelV4Snap.exists() && sentinelV4Snap.data()?.synced === true) {
       return 0;
     }
 
-    // Check if v2 already seeded missing items previously; if so, do NOT re-add shows the user deleted!
-    const sentinelV2Snap = await getDoc(doc(db, 'settings', 'mdl_jimmysea_catalog_v2')).catch(() => null);
-    const alreadySeededInV2 = Boolean(sentinelV2Snap?.exists() && sentinelV2Snap.data()?.synced === true);
+    // Check if v2 or v3 already seeded missing items previously; if so, NEVER re-add shows the user deleted!
+    const [sentinelV2Snap, sentinelV3Snap] = await Promise.all([
+      getDoc(doc(db, 'settings', 'mdl_jimmysea_catalog_v2')).catch(() => null),
+      getDoc(doc(db, 'settings', 'mdl_jimmysea_catalog_v3')).catch(() => null)
+    ]);
+    const alreadySeededEarlier = Boolean(
+      (sentinelV2Snap?.exists() && sentinelV2Snap.data()?.synced === true) ||
+        (sentinelV3Snap?.exists() && sentinelV3Snap.data()?.synced === true)
+    );
 
     const existingSnap = await getDocs(collection(db, 'career_projects'));
     const byId = new Map<string, { docId: string; data: CareerProject }>();
@@ -1757,6 +1801,7 @@ export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]):
 
     const nowIso = new Date().toISOString();
     const writeTasks: Array<Promise<void>> = [];
+    const upgradedDocIds = new Set<string>();
 
     for (const item of catalogProjects) {
       const match =
@@ -1765,7 +1810,7 @@ export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]):
         byTitle.get(normalizeTitleForSync(item.englishTitle));
 
       if (!match) {
-        if (!alreadySeededInV2) {
+        if (!alreadySeededEarlier) {
           const cleanNew = sanitizeForFirestore({
             ...item,
             updatedAt: nowIso
@@ -1790,8 +1835,27 @@ export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]):
               (w.platform || '').toLowerCase().includes('mydramalist')
           );
         const isLegacyMdlDoc = match.docId.startsWith('proj-mdl-sea-');
+        const isCatalogDoc = match.docId.startsWith('proj-mdl-');
 
-        if (hasFillerOrLandscapeImg || hasMdlWebsite || hasMdlWatchLink) {
+        const needsDirector = Boolean(item.director) && !existing.director?.trim();
+        const needsEpisodeCount = Boolean(item.episodeCount) && !existing.episodeCount?.trim();
+        const needsOnAirPeriod =
+          Boolean(item.year) && !isBareYearString(item.year) && isBareYearString(existing.year);
+        const needsRichDescription =
+          Boolean(item.description) &&
+          (!existing.description?.trim() ||
+            (isCatalogDoc &&
+              existing.description.trim().length < item.description.trim().length));
+
+        if (
+          hasFillerOrLandscapeImg ||
+          hasMdlWebsite ||
+          hasMdlWatchLink ||
+          needsDirector ||
+          needsEpisodeCount ||
+          needsOnAirPeriod ||
+          needsRichDescription
+        ) {
           const filteredWatchLinks = (existing.watchLinks || []).filter(
             (w) =>
               !(w.url || '').toLowerCase().includes('mydramalist.com') &&
@@ -1817,6 +1881,10 @@ export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]):
             mediaPhotos: nextMediaPhotos,
             officialWebsiteUrl: hasMdlWebsite ? '' : existing.officialWebsiteUrl,
             watchLinks: nextWatchLinks,
+            ...(needsDirector && item.director ? { director: item.director } : {}),
+            ...(needsEpisodeCount && item.episodeCount ? { episodeCount: item.episodeCount } : {}),
+            ...(needsOnAirPeriod && item.year ? { year: item.year } : {}),
+            ...(needsRichDescription && item.description ? { description: item.description } : {}),
             ...(isLegacyMdlDoc && item.artist === 'jimmysea'
               ? {
                   artist: 'jimmysea',
@@ -1829,6 +1897,7 @@ export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]):
               : {}),
             updatedAt: nowIso
           };
+          upgradedDocIds.add(match.docId);
           writeTasks.push(
             setDoc(doc(db, 'career_projects', match.docId), sanitizeForFirestore(upgraded), {
               merge: true
@@ -1838,15 +1907,45 @@ export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]):
       }
     }
 
+    // Also fill missing On-Air Period, Director, or Episode Count on existing core JimmySea dramas
+    existingSnap.forEach((d) => {
+      if (upgradedDocIds.has(d.id)) return;
+      const data = { ...(d.data() as CareerProject), id: d.id };
+      if (data.category === 'owned_brands' || data.category === 'partner_brands') return;
+      const coreFallback = findCoreShowMetadataFallback(data);
+      if (!coreFallback) return;
+
+      const patch: Partial<CareerProject> = {};
+      if (!data.director?.trim() && coreFallback.director) {
+        patch.director = coreFallback.director;
+      }
+      if (!data.episodeCount?.trim() && coreFallback.episodeCount) {
+        patch.episodeCount = coreFallback.episodeCount;
+      }
+      if (isBareYearString(data.year) && coreFallback.year) {
+        patch.year = coreFallback.year;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        writeTasks.push(
+          setDoc(
+            doc(db, 'career_projects', d.id),
+            sanitizeForFirestore({ ...patch, updatedAt: nowIso }),
+            { merge: true }
+          )
+        );
+      }
+    });
+
     if (writeTasks.length > 0) {
       await Promise.all(writeTasks);
     }
 
     await setDoc(
-      sentinelV3Ref,
+      sentinelV4Ref,
       {
         synced: true,
-        version: 3,
+        version: 4,
         changedCount: writeTasks.length,
         updatedAt: nowIso
       },
@@ -1859,7 +1958,129 @@ export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]):
     if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
       notifyQuotaExceeded();
     } else {
-      console.warn('Could not run one-time JimmySea portrait catalog sync:', err);
+      console.warn('Could not run one-time JimmySea metadata catalog sync:', err);
+    }
+    return 0;
+  }
+}
+
+let musicCatalogSyncInFlightOrDone = false;
+
+const normalizeMusicKey = (text?: string): string =>
+  (text || '').toLowerCase().replace(/[^a-z0-9\u0E00-\u0E7F]/g, '');
+
+/**
+ * One-time automatic cloud sync for Jimmy Jitaraphol, Sea Tawinan, JimmySea & Avocean's
+ * official Music Videos & Singles. Guarded by Firestore sentinel `settings/jimmysea_music_catalog_v1`
+ * so it runs ONCE, skips any song already in Firestore, upgrades filler/landscape thumbnails on
+ * existing music video matches, and never resurrects songs the user later deletes.
+ */
+export async function syncJimmySeaMusicCatalogOnce(musicProjects: CareerProject[]): Promise<number> {
+  if (musicCatalogSyncInFlightOrDone || isQuotaExceeded) return 0;
+  musicCatalogSyncInFlightOrDone = true;
+
+  try {
+    const sentinelRef = doc(db, 'settings', 'jimmysea_music_catalog_v1');
+    const sentinelSnap = await getDoc(sentinelRef);
+    if (sentinelSnap.exists() && sentinelSnap.data()?.synced === true) {
+      return 0;
+    }
+
+    const existingSnap = await getDocs(collection(db, 'career_projects'));
+    const byId = new Map<string, { docId: string; data: CareerProject }>();
+    const musicByLatinTitle = new Map<string, { docId: string; data: CareerProject }>();
+    const musicByFullKey = new Map<string, { docId: string; data: CareerProject }>();
+
+    existingSnap.forEach((d) => {
+      const data = { ...(d.data() as CareerProject), id: d.id };
+      byId.set(d.id, { docId: d.id, data });
+      if (data.category === 'music_videos') {
+        [data.title, data.englishTitle, data.thaiTitle].forEach((t) => {
+          const latin = normalizeTitleForSync(t);
+          if (latin && latin.length >= 4) musicByLatinTitle.set(latin, { docId: d.id, data });
+          const full = normalizeMusicKey(t);
+          if (full && full.length >= 4) musicByFullKey.set(full, { docId: d.id, data });
+        });
+      }
+    });
+
+    const nowIso = new Date().toISOString();
+    const writeTasks: Array<Promise<void>> = [];
+
+    for (const item of musicProjects) {
+      const latinCandidates = [item.title, item.englishTitle]
+        .map((t) => normalizeTitleForSync(t))
+        .filter((k) => k.length >= 4);
+      const fullCandidates = [item.title, item.englishTitle, item.thaiTitle]
+        .map((t) => normalizeMusicKey(t))
+        .filter((k) => k.length >= 4);
+
+      const match =
+        byId.get(item.id) ||
+        latinCandidates.map((k) => musicByLatinTitle.get(k)).find(Boolean) ||
+        fullCandidates.map((k) => musicByFullKey.get(k)).find(Boolean);
+
+      if (!match) {
+        writeTasks.push(
+          setDoc(
+            doc(db, 'career_projects', item.id),
+            sanitizeForFirestore({ ...item, updatedAt: nowIso })
+          )
+        );
+      } else {
+        const existing = match.data;
+        const rawMedia = Array.isArray(existing.mediaPhotos) ? existing.mediaPhotos : [];
+        const needsCoverUpgrade =
+          isOldFillerPhotoUrl(existing.imageUrl) || isLandscapeTrailerThumbUrl(existing.imageUrl);
+        const needsWatchLinks = !Array.isArray(existing.watchLinks) || existing.watchLinks.length === 0;
+        const needsReleaseDate = !existing.year?.trim() || isBareYearString(existing.year);
+
+        if (needsCoverUpgrade || needsWatchLinks || needsReleaseDate) {
+          const keptPhotos = rawMedia.filter(
+            (u) => !isOldFillerPhotoUrl(u) && !isLandscapeTrailerThumbUrl(u)
+          );
+          const patch: Partial<CareerProject> = {
+            ...(needsCoverUpgrade
+              ? {
+                  imageUrl: item.imageUrl,
+                  mediaPhotos: keptPhotos.length > 0 ? keptPhotos : item.mediaPhotos
+                }
+              : {}),
+            ...(needsWatchLinks && item.watchLinks ? { watchLinks: item.watchLinks } : {}),
+            ...(needsReleaseDate ? { year: item.year, releaseDate: item.releaseDate } : {}),
+            updatedAt: nowIso
+          };
+          writeTasks.push(
+            setDoc(doc(db, 'career_projects', match.docId), sanitizeForFirestore(patch), {
+              merge: true
+            })
+          );
+        }
+      }
+    }
+
+    if (writeTasks.length > 0) {
+      await Promise.all(writeTasks);
+    }
+
+    await setDoc(
+      sentinelRef,
+      {
+        synced: true,
+        version: 1,
+        changedCount: writeTasks.length,
+        updatedAt: nowIso
+      },
+      { merge: true }
+    );
+
+    return writeTasks.length;
+  } catch (err: any) {
+    musicCatalogSyncInFlightOrDone = false;
+    if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
+      notifyQuotaExceeded();
+    } else {
+      console.warn('Could not run one-time JimmySea music catalog sync:', err);
     }
     return 0;
   }
@@ -1871,62 +2092,166 @@ export async function syncJimmySeaCatalogOnce(catalogProjects: CareerProject[]):
  * ==============================================================
  */
 
+type ActorProfileKey = 'jimmy' | 'avocean' | 'sea';
+const ACTOR_PROFILE_KEYS: ActorProfileKey[] = ['jimmy', 'avocean', 'sea'];
+
+function normalizeLoadedActorProfile(
+  key: ActorProfileKey,
+  cloudProfile: ActorProfile | null | undefined,
+  fallbackProfile: ActorProfile
+): ActorProfile {
+  if (!cloudProfile) {
+    const cleanFallback: ActorProfile = { ...fallbackProfile, id: key };
+    delete (cleanFallback as any).myDramaListUrl;
+    return cleanFallback;
+  }
+
+  const normalized: ActorProfile = {
+    ...cloudProfile,
+    id: key,
+    name: cloudProfile.name !== undefined ? cloudProfile.name : fallbackProfile.name,
+    roleTitle: cloudProfile.roleTitle !== undefined ? cloudProfile.roleTitle : fallbackProfile.roleTitle,
+    bio: cloudProfile.bio !== undefined ? cloudProfile.bio : fallbackProfile.bio,
+    avatarUrl:
+      cloudProfile.avatarUrl !== undefined
+        ? cloudProfile.avatarUrl
+        : Array.isArray(cloudProfile.avatarPhotos)
+          ? cloudProfile.avatarPhotos[0] || ''
+          : fallbackProfile.avatarUrl
+  };
+
+  // Backfill Avocean's parents only for legacy docs that predate the parents field
+  if (key === 'avocean' && !('parents' in cloudProfile)) {
+    normalized.parents = cloudProfile.spouse ?? '';
+  }
+
+  delete (normalized as any).myDramaListUrl;
+  return normalized;
+}
+
 export function subscribeToActorProfiles(
-  initialProfiles: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>,
-  onUpdate: (profiles: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>) => void
+  initialProfiles: Record<ActorProfileKey, ActorProfile>,
+  onUpdate: (profiles: Record<ActorProfileKey, ActorProfile>) => void
 ) {
-  const profileDocRef = doc(db, 'settings', 'actor_profiles');
-  const unsubscribe = onSnapshot(
-    profileDocRef,
-    async (snap) => {
-      if (snap.exists()) {
-        const cloudData = snap.data() as Record<string, ActorProfile>;
-        const merged: Record<'jimmy' | 'avocean' | 'sea', ActorProfile> = {
-          jimmy: { ...initialProfiles.jimmy, ...(cloudData.jimmy || {}) },
-          avocean: { ...initialProfiles.avocean, ...(cloudData.avocean || {}) },
-          sea: { ...initialProfiles.sea, ...(cloudData.sea || {}) }
-        };
-        if (merged.avocean && !merged.avocean.parents) {
-          merged.avocean.parents = merged.avocean.spouse || 'Jimmy Jitaraphol & Sea Tawinan';
-        }
-        delete (merged.jimmy as any).myDramaListUrl;
-        delete (merged.avocean as any).myDramaListUrl;
-        delete (merged.sea as any).myDramaListUrl;
-        onUpdate(merged);
-      } else {
-        // Seed default profiles directly to Firestore
-        onUpdate(initialProfiles);
-        try {
-          await setDoc(profileDocRef, sanitizeForFirestore(initialProfiles));
-        } catch (e) {
-          console.warn('Could not seed actor profiles:', e);
-        }
-      }
-    },
-    (err: any) => {
-      console.warn('Actor profiles listener error:', err);
-      if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
-        notifyQuotaExceeded();
-      }
+  let legacyData: Partial<Record<ActorProfileKey, ActorProfile>> | null = null;
+  const perActorData: Partial<Record<ActorProfileKey, ActorProfile | null>> = {};
+  const ready: Record<'legacy' | ActorProfileKey, boolean> = {
+    legacy: false,
+    jimmy: false,
+    avocean: false,
+    sea: false
+  };
+
+  const emitIfReady = () => {
+    if (!ready.legacy || !ready.jimmy || !ready.avocean || !ready.sea) return;
+    const resolved: Record<ActorProfileKey, ActorProfile> = {
+      jimmy: normalizeLoadedActorProfile(
+        'jimmy',
+        perActorData.jimmy ?? legacyData?.jimmy,
+        initialProfiles.jimmy
+      ),
+      avocean: normalizeLoadedActorProfile(
+        'avocean',
+        perActorData.avocean ?? legacyData?.avocean,
+        initialProfiles.avocean
+      ),
+      sea: normalizeLoadedActorProfile(
+        'sea',
+        perActorData.sea ?? legacyData?.sea,
+        initialProfiles.sea
+      )
+    };
+    onUpdate(resolved);
+  };
+
+  const handleListenerError = (err: any) => {
+    console.warn('Actor profiles listener error:', err);
+    if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
+      notifyQuotaExceeded();
     }
+  };
+
+  const unsubscribers: Array<() => void> = [];
+
+  // 1. Legacy combined document (read-only fallback for profiles not yet saved individually)
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'settings', 'actor_profiles'),
+      (snap) => {
+        legacyData = snap.exists()
+          ? (snap.data() as Partial<Record<ActorProfileKey, ActorProfile>>)
+          : null;
+        ready.legacy = true;
+        emitIfReady();
+      },
+      (err) => {
+        ready.legacy = true;
+        handleListenerError(err);
+        emitIfReady();
+      }
+    )
   );
 
-  return unsubscribe;
+  // 2. Dedicated per-actor documents (each gets its own full 1 MB Firestore budget and clean overwrite semantics)
+  ACTOR_PROFILE_KEYS.forEach((key) => {
+    unsubscribers.push(
+      onSnapshot(
+        doc(db, 'settings', `actor_profile_${key}`),
+        (snap) => {
+          perActorData[key] = snap.exists() ? (snap.data() as ActorProfile) : null;
+          ready[key] = true;
+          emitIfReady();
+        },
+        (err) => {
+          ready[key] = true;
+          handleListenerError(err);
+          emitIfReady();
+        }
+      )
+    );
+  });
+
+  return () => {
+    unsubscribers.forEach((unsub) => unsub());
+  };
 }
 
 export async function saveActorProfilesToFirestore(
-  profiles: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>
+  profiles: Record<ActorProfileKey, ActorProfile>,
+  updatedActorId?: ActorProfileKey
 ): Promise<void> {
+  if (isQuotaExceeded) {
+    throw new Error('Cloud storage daily limit reached. Changes could not be saved right now.');
+  }
+
+  const keysToSave: ActorProfileKey[] = updatedActorId ? [updatedActorId] : ACTOR_PROFILE_KEYS;
+
   try {
-    if (!isQuotaExceeded) {
-      await setDoc(doc(db, 'settings', 'actor_profiles'), sanitizeForFirestore(profiles), { merge: true });
-    }
+    await Promise.all(
+      keysToSave.map(async (key) => {
+        const cleanProfile = sanitizeForFirestore({
+          ...profiles[key],
+          id: key
+        });
+        delete (cleanProfile as any).myDramaListUrl;
+
+        const approxBytes = new TextEncoder().encode(JSON.stringify(cleanProfile)).length;
+        if (approxBytes > 980_000) {
+          throw new Error(
+            'Profile images are too large to save (exceeds 1 MB). Please remove a photo or use image URLs.'
+          );
+        }
+
+        // Full document replace (no merge) so cleared optional fields stay cleared
+        await setDoc(doc(db, 'settings', `actor_profile_${key}`), cleanProfile);
+      })
+    );
   } catch (err: any) {
     if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
       notifyQuotaExceeded();
-    } else {
-      console.warn('Could not save actor profiles to Firestore:', err);
     }
+    console.warn('Could not save actor profiles to Firestore:', err);
+    throw err;
   }
 }
 

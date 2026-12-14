@@ -28,7 +28,8 @@ export interface CareerProject {
   jimmyRole?: string;
   seaRole?: string;
   director?: string; // Series or Movie director name (e.g. Aof Noppharnach Chaiwimol)
-  year?: string; // Release or On-Air period, e.g. 2023–2024 or Dec 2023 – Jan 2024
+  episodeCount?: string; // Number of episodes (e.g. "16", "12 Episodes", "TBA")
+  year?: string; // Release or On-Air period, e.g. Apr 8, 2024 – May 28, 2024
   filmedPeriod?: string; // Filmed month/year, e.g. January – April 2023
   status: ProjectStatus;
   description: string;
