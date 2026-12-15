@@ -8686,23 +8686,30 @@ export default function App() {
                 )}
               </div>
 
-              {/* Weekdays Grid */}
-              <div className="grid grid-cols-7 mb-2 sm:mb-4 md:mb-5 text-center text-[11px] sm:text-sm md:text-base font-black text-[#526586] dark:text-slate-400">
-                {WEEKDAYS.map((d) => (
-                  <div key={d} className="py-1 sm:py-2 uppercase tracking-wider">
-                    {d}
-                  </div>
-                ))}
-              </div>
+              {/* Bordered Calendar Grid */}
+              <div className="rounded-2xl sm:rounded-3xl border border-slate-200/90 dark:border-slate-700/80 overflow-hidden bg-white/80 dark:bg-slate-900/40 shadow-2xs">
+                {/* Weekdays Grid */}
+                <div className="grid grid-cols-7 divide-x divide-slate-200/80 dark:divide-slate-700/70 border-b border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-800/60 text-center text-[11px] sm:text-sm md:text-base font-black text-[#526586] dark:text-slate-400">
+                  {WEEKDAYS.map((d) => (
+                    <div key={d} className="py-2 sm:py-2.5 uppercase tracking-wider">
+                      {d}
+                    </div>
+                  ))}
+                </div>
 
-              {/* Days Grid */}
-              <div className="flex flex-col gap-2 sm:gap-4 md:gap-5">
-                {displayedWeeks.map((week, wIdx) => (
-                  <div key={wIdx} className="grid grid-cols-7 items-stretch">
-                    {week.map((cell, cIdx) => {
-                      if (!cell) {
-                        return <div key={`empty-${cIdx}`} className="min-h-[66px] sm:min-h-[88px] md:min-h-[98px] lg:min-h-[104px]" />;
-                      }
+                {/* Days Grid */}
+                <div className="flex flex-col divide-y divide-slate-200/80 dark:divide-slate-700/70">
+                  {displayedWeeks.map((week, wIdx) => (
+                    <div key={wIdx} className="grid grid-cols-7 items-stretch divide-x divide-slate-200/80 dark:divide-slate-700/70">
+                      {week.map((cell, cIdx) => {
+                        if (!cell) {
+                          return (
+                            <div
+                              key={`empty-${cIdx}`}
+                              className="min-h-[66px] sm:min-h-[88px] md:min-h-[98px] lg:min-h-[104px] bg-slate-50/60 dark:bg-slate-900/60"
+                            />
+                          );
+                        }
 
                       const isSelected = cell.dateStr === selectedDateStr;
                       const isToday = cell.dateStr === todayDateStr;
@@ -8860,15 +8867,15 @@ export default function App() {
                                   : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 border-2 border-transparent';
 
                       return (
-                        <button
-                          key={cell.dateStr}
-                          title={cellTooltip}
-                          onClick={() => {
-                            setSelectedDateStr(cell.dateStr);
-                            setSelectedDayActiveEventId(null);
-                          }}
-                          className={`flex flex-col items-center justify-start pt-0.5 pb-1.5 sm:pt-1 sm:pb-2 px-0.5 sm:px-1 group cursor-pointer focus:outline-none min-h-[66px] sm:min-h-[88px] md:min-h-[98px] lg:min-h-[104px] rounded-xl sm:rounded-2xl transition-all relative ${cellBorderClass}`}
-                        >
+                        <div key={cell.dateStr} className="p-0.5 sm:p-1 flex items-stretch">
+                          <button
+                            title={cellTooltip}
+                            onClick={() => {
+                              setSelectedDateStr(cell.dateStr);
+                              setSelectedDayActiveEventId(null);
+                            }}
+                            className={`w-full flex flex-col items-center justify-start pt-0.5 pb-1.5 sm:pt-1 sm:pb-2 px-0.5 sm:px-1 group cursor-pointer focus:outline-none min-h-[64px] sm:min-h-[84px] md:min-h-[94px] lg:min-h-[100px] rounded-lg sm:rounded-xl transition-all relative ${cellBorderClass}`}
+                          >
                           {/* Top-left corner symbols for Recurring Special Dates: Cake (Birthday) / Hearts (Anniversary) / Yearly Repeat */}
                           {(hasBirthdayOnDay || hasAnniversaryOnDay || hasYearlyRecurringOnDay) && (
                             <div className="absolute top-0.5 left-0.5 sm:top-1 sm:left-1 inline-flex items-center gap-0.5 pointer-events-none">
@@ -9026,11 +9033,13 @@ export default function App() {
                               ))}
                             </div>
                           )}
-                        </button>
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
                 ))}
+                </div>
               </div>
 
               {/* Special Recurring Dates Legend */}
