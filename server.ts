@@ -1,6 +1,6 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -301,7 +301,7 @@ function sanitizePublicWebUrl(raw: unknown): string {
 
 interface HydratedSocialThread {
   sourceUrl: string;
-  platform: 'x';
+  platform: 'x' | 'instagram';
   authorHandle: string;
   parts: Array<{
     url: string;
@@ -310,14 +310,95 @@ interface HydratedSocialThread {
   }>;
   allPhotos: string[];
   combinedText: string;
+  resolvedLinks?: Array<{ shortUrl: string; resolvedUrl: string }>;
 }
 
 const X_STATUS_URL_REGEX =
   /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/([A-Za-z0-9_]{1,30})\/status\/(\d{5,25})(?:[/?#].*)?$/i;
 
+const INSTAGRAM_POST_URL_REGEX =
+  /^https?:\/\/(?:www\.|m\.)?instagram\.com\/(?:[A-Za-z0-9._]{1,30}\/)?(?:p|reel|tv)\/([A-Za-z0-9_-]{5,30})(?:[/?#].*)?$/i;
+
+const ALLOWLISTED_SHORTENER_HOSTS = new Set([
+  'tinyurl.com',
+  'www.tinyurl.com',
+  'bit.ly',
+  'vt.tiktok.com',
+  'vm.tiktok.com',
+  't.co',
+  'lin.ee',
+  'rb.gy',
+  'shorturl.at',
+]);
+
 function extractXStatusId(url: string): string | null {
   const match = url.trim().match(X_STATUS_URL_REGEX);
   return match ? match[2] : null;
+}
+
+function extractInstagramShortcode(url: string): string | null {
+  const match = url.trim().match(INSTAGRAM_POST_URL_REGEX);
+  return match ? match[1] : null;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#039;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+// Safely resolve known public URL shorteners (e.g. tinyurl.com -> tiktok.com/@brand) via manual redirect inspection
+async function resolveAllowlistedShortLink(rawShortUrl: string): Promise<string | null> {
+  const safe = sanitizePublicWebUrl(rawShortUrl);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    if (!ALLOWLISTED_SHORTENER_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return null;
+    }
+    const resp = await fetch(parsed.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { 'User-Agent': 'aistudio-build' },
+      signal: AbortSignal.timeout(3500),
+    });
+    const loc = resp.headers.get('location');
+    if (!loc) return null;
+    let candidate = sanitizePublicWebUrl(loc);
+    if (!candidate) return null;
+    // Unwrap common redirector query param (e.g., redirect.viglink.com?u=https%3A%2F%2Fwww.tiktok.com%2F%40...)
+    try {
+      const locUrl = new URL(candidate);
+      const wrappedU = locUrl.searchParams.get('u') || locUrl.searchParams.get('url');
+      if (wrappedU) {
+        const unwrapped = sanitizePublicWebUrl(wrappedU);
+        if (unwrapped) {
+          const cleanDest = new URL(unwrapped);
+          for (const key of [...cleanDest.searchParams.keys()]) {
+            if (/^utm_/i.test(key)) cleanDest.searchParams.delete(key);
+          }
+          candidate = cleanDest.toString();
+        }
+      }
+    } catch {
+      // Keep direct redirect location
+    }
+    return candidate;
+  } catch {
+    return null;
+  }
 }
 
 function daysBetweenDateKeys(a: string, b: string): number {
@@ -446,6 +527,173 @@ async function hydrateXStatusThread(rawUrl: string): Promise<HydratedSocialThrea
     parts,
     allPhotos,
     combinedText,
+  };
+}
+
+// Safely hydrate an Instagram post/reel via strict allowlisted instagram.com embed/meta endpoints
+// (never fetches arbitrary user hostnames)
+async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThread | null> {
+  const shortcode = extractInstagramShortcode(rawUrl);
+  if (!shortcode) return null;
+
+  const canonicalUrl = `https://www.instagram.com/p/${encodeURIComponent(shortcode)}/`;
+  const embedUrl = `https://www.instagram.com/p/${encodeURIComponent(shortcode)}/embed/captioned/`;
+
+  let authorHandle = '';
+  let captionText = '';
+  const photos: string[] = [];
+
+  const pushPhoto = (u: unknown) => {
+    const clean = sanitizePublicWebUrl(u);
+    if (!clean) return;
+    // Skip tiny profile avatars and small related-post thumbnails
+    if (
+      clean.includes('s150x150') ||
+      clean.includes('p240x240') ||
+      clean.includes('t51.82787-19') ||
+      clean.includes('t51.2885-19')
+    ) {
+      return;
+    }
+    if (!photos.includes(clean) && photos.length < 10) {
+      photos.push(clean);
+    }
+  };
+
+  // Pass 1: Instagram public captioned embed (returns full verbatim caption + full-resolution uncropped poster)
+  try {
+    const resp = await fetch(embedUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'curl/8.0',
+        'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (resp.ok) {
+      const html = await resp.text();
+
+      const userMatch = html.match(/<a[^>]+class="[^"]*CaptionUsername[^"]*"[^>]*>([^<]+)<\/a>/i);
+      if (userMatch?.[1]) {
+        authorHandle = decodeHtmlEntities(userMatch[1]).trim().replace(/^@/, '');
+      }
+
+      // Extract full-res EmbeddedMediaImage first
+      const embedImgTags = [...html.matchAll(/<img[^>]+class="[^"]*EmbeddedMediaImage[^"]*"[^>]*>/gi)];
+      for (const m of embedImgTags) {
+        const srcMatch = m[0].match(/src="([^"]+)"/i);
+        if (srcMatch?.[1]) {
+          pushPhoto(decodeHtmlEntities(srcMatch[1]));
+        }
+      }
+
+      // Extract any additional carousel/sidecar display_url entries if present
+      const displayMatches = [
+        ...html.matchAll(/\\"display_url\\":\\"(https:[^"\\]+)\\"/g),
+        ...html.matchAll(/"display_url":"(https:[^"]+)"/g),
+      ];
+      for (const dm of displayMatches) {
+        if (dm[1]) {
+          pushPhoto(dm[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/'));
+        }
+      }
+
+      // Extract verbatim caption preserving exact line breaks, blank lines, emojis, links, and hashtags
+      const capStart = html.indexOf('class="Caption"');
+      if (capStart !== -1) {
+        const openEnd = html.indexOf('>', capStart);
+        if (openEnd !== -1) {
+          const slice = html.slice(openEnd + 1, openEnd + 12000);
+          const stopIdx = slice.search(/<div[^>]+class="[^"]*CaptionComments[^"]*"|<\/div>\s*<div[^>]+class="[^"]*Footer/i);
+          let rawCaptionHtml = stopIdx !== -1 ? slice.slice(0, stopIdx) : slice.split('</div>')[0];
+          // Remove leading CaptionUsername anchor and immediate break tags right after username
+          rawCaptionHtml = rawCaptionHtml
+            .replace(/^\s*<a[^>]+class="[^"]*CaptionUsername[^"]*"[^>]*>[\s\S]*?<\/a>/i, '')
+            .replace(/^(?:\s*<br\s*\/?>)+/i, '');
+          const textWithBreaks = rawCaptionHtml
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<[^>]+>/g, '');
+          captionText = decodeHtmlEntities(textWithBreaks).replace(/^\n+|\n+$/g, '').trim();
+        }
+      }
+    }
+  } catch {
+    // Fall through to Pass 2
+  }
+
+  // Pass 2 fallback: OpenGraph metadata via facebookexternalhit if caption or photo is still missing
+  if (!captionText || photos.length === 0) {
+    try {
+      const resp = await fetch(canonicalUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+          'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (resp.ok) {
+        const html = await resp.text();
+        if (!captionText) {
+          const ogDesc =
+            html.match(/property="og:description"[^>]*content="([^"]*)"/i)?.[1] ||
+            html.match(/content="([^"]*)"[^>]*property="og:description"/i)?.[1] ||
+            '';
+          if (ogDesc) {
+            const decoded = decodeHtmlEntities(ogDesc).trim();
+            const metaMatch = decoded.match(/^[\d,.KMB]+\s+likes?,\s+[\d,.KMB]+\s+comments?\s+-\s+([A-Za-z0-9._]+)\s+on\s+[^:]+:\s*"([\s\S]*?)"\.?$/i);
+            if (metaMatch) {
+              if (!authorHandle) authorHandle = metaMatch[1];
+              captionText = metaMatch[2].trim();
+            } else {
+              captionText = decoded;
+            }
+          }
+        }
+        if (photos.length === 0) {
+          const ogImg =
+            html.match(/property="og:image"[^>]*content="([^"]*)"/i)?.[1] ||
+            html.match(/content="([^"]*)"[^>]*property="og:image"/i)?.[1] ||
+            '';
+          if (ogImg) pushPhoto(decodeHtmlEntities(ogImg));
+        }
+      }
+    } catch {
+      // Ignore fallback error
+    }
+  }
+
+  if (!captionText && photos.length === 0) return null;
+
+  // Resolve up to 3 allowlisted short links inside the caption (e.g. tinyurl.com -> tiktok.com/@brand)
+  const resolvedLinks: Array<{ shortUrl: string; resolvedUrl: string }> = [];
+  const urlMatches = captionText.match(/https?:\/\/[^\s<>"')]+/gi) || [];
+  const seenShort = new Set<string>();
+  for (const rawLink of urlMatches) {
+    if (resolvedLinks.length >= 3) break;
+    const cleanShort = rawLink.replace(/[.,;!?]+$/, '');
+    if (seenShort.has(cleanShort)) continue;
+    seenShort.add(cleanShort);
+    const dest = await resolveAllowlistedShortLink(cleanShort);
+    if (dest && dest !== cleanShort) {
+      resolvedLinks.push({ shortUrl: cleanShort, resolvedUrl: dest });
+    }
+  }
+
+  return {
+    sourceUrl: canonicalUrl,
+    platform: 'instagram',
+    authorHandle: authorHandle || 'instagram',
+    parts: [
+      {
+        url: canonicalUrl,
+        text: captionText,
+        photos,
+      },
+    ],
+    allPhotos: photos,
+    combinedText: captionText,
+    resolvedLinks: resolvedLinks.length > 0 ? resolvedLinks : undefined,
   };
 }
 
@@ -613,12 +861,22 @@ app.post('/api/owner/scan-schedules', async (req, res) => {
       }
     }
 
-    // 4. Hydrate any pasted X/Twitter post/thread links up front to pull full thread replies & multi-photo attachments
+    // 4. Hydrate any pasted X/Twitter or Instagram post/thread links up front to pull full text & multi-photo attachments
     const hydratedInputThreads: HydratedSocialThread[] = [];
+    const hydratedSourceUrlSet = new Set<string>();
     for (const url of sanitizedSourceUrls) {
       if (X_STATUS_URL_REGEX.test(url)) {
         const hydrated = await hydrateXStatusThread(url);
-        if (hydrated) hydratedInputThreads.push(hydrated);
+        if (hydrated) {
+          hydratedInputThreads.push(hydrated);
+          hydratedSourceUrlSet.add(url);
+        }
+      } else if (INSTAGRAM_POST_URL_REGEX.test(url)) {
+        const hydrated = await hydrateInstagramPost(url);
+        if (hydrated) {
+          hydratedInputThreads.push(hydrated);
+          hydratedSourceUrlSet.add(url);
+        }
       }
     }
 
@@ -721,10 +979,14 @@ app.post('/api/owner/scan-schedules', async (req, res) => {
       const sourceUrlsSection = `\nSPECIFIC POST / THREAD URLS PROVIDED BY THE OWNER:\n${sanitizedSourceUrls.map((u, idx) => `${idx + 1}. ${u}`).join('\n')}\n`;
       const hydratedContextSection =
         hydratedInputThreads.length > 0
-          ? `\nEXTRACTED FULL THREAD & MULTI-PHOTO DATA FROM PROVIDED X/TWITTER LINKS:\n${hydratedInputThreads
+          ? `\nEXTRACTED FULL POST / THREAD & PHOTO DATA FROM PROVIDED SOCIAL LINKS:\n${hydratedInputThreads
               .map(
                 (th, idx) =>
-                  `--- Post/Thread #${idx + 1} (Author: @${th.authorHandle}, URL: ${th.sourceUrl}) ---\n${th.combinedText}\nAttached Photos (${th.allPhotos.length}):\n${th.allPhotos.map((p) => `- ${p}`).join('\n') || '(none)'}`
+                  `--- Post/Thread #${idx + 1} (Platform: ${th.platform.toUpperCase()}, Author: @${th.authorHandle}, URL: ${th.sourceUrl}) ---\n${th.combinedText}\n${
+                    th.resolvedLinks && th.resolvedLinks.length > 0
+                      ? `Resolved Short Links inside Post:\n${th.resolvedLinks.map((rl) => `- ${rl.shortUrl} -> ${rl.resolvedUrl}`).join('\n')}\n`
+                      : ''
+                  }Attached Photos (${th.allPhotos.length}):\n${th.allPhotos.map((p) => `- ${p}`).join('\n') || '(none)'}`
               )
               .join('\n\n')}\n`
           : '';
@@ -755,31 +1017,49 @@ CRITICAL EXTRACTION RULES:
    - Format times like "5:00 PM" or "8:00 PM".
 5. PHYSICAL VENUE (GOOGLE MAPS) vs ONLINE LIVESTREAM (SOCIAL PAGE):
    - If the event is at a PHYSICAL venue (mall, arena, hall, pop-up store, stadium, theater), put the venue in "location", search for its verified Google Maps link for "locationUrl", and set "isOnlineOnly": false.
-   - If the event is an ONLINE-ONLY livestream (TikTok Live, Facebook Live, YouTube Live, Instagram Live, Shopee Live, Lazada Live, X Space, etc.), leave "location": "" and "locationUrl": "", set "isOnlineOnly": true, AND use Google Search to find the official social media / channel page URL where the live will air (for example, for "Tiktok live : lavojoy thailand" find https://www.tiktok.com/@lavojoyth) and put it in "watchPlatforms"!
+   - If the event is an ONLINE-ONLY livestream (TikTok Live, Facebook Live, YouTube Live, Instagram Live, Shopee Live, Lazada Live, X Space, etc.), leave "location": "" and "locationUrl": "", set "isOnlineOnly": true, AND use any Resolved Short Link above or Google Search to find the official social media / channel page URL where the live will air (for example, https://www.tiktok.com/@minorplus_ or https://www.tiktok.com/@lavojoyth) and put it in "watchPlatforms"!
    - If a physical venue event is ALSO streamed online, include BOTH "location"/"locationUrl" AND "watchPlatforms".
-6. Set "members" to a non-empty subset of: "jimmy", "sea", "avocean" (e.g. if only Avocean appears with Jummo, set ["avocean"]; if JimmySea & Avocean, set ["jimmy", "sea", "avocean"]).
+6. Set "members" to a non-empty subset of: "jimmy", "sea", "avocean" (e.g. if only Sea appears, set ["sea"]; if only Avocean appears with Jummo, set ["avocean"]; if JimmySea & Avocean, set ["jimmy", "sea", "avocean"]).
 7. Set "category" to ONLY one of: "Event", "Fan Meeting", "Live", "Series", "Concert", "Brand Event", "TV Show", "Release".
 
 ${jsonSchemaInstructions}`;
 
-      try {
-        const resp = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: directPrompt,
-          config: {
-            tools: [{ googleSearch: {} }, { urlContext: {} }],
-          },
-        });
-        rawResponses.push(resp);
-      } catch {
+      const allSourceUrlsHydrated =
+        sanitizedSourceUrls.length > 0 && sanitizedSourceUrls.every((u) => hydratedSourceUrlSet.has(u));
+
+      if (allSourceUrlsHydrated) {
+        // All pasted X/Instagram posts are already hydrated verbatim — skip urlContext so Gemini never stalls on login walls!
         const resp = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: directPrompt,
           config: {
             tools: [{ googleSearch: {} }],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
         rawResponses.push(resp);
+      } else {
+        try {
+          const resp = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: directPrompt,
+            config: {
+              tools: [{ googleSearch: {} }, { urlContext: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          rawResponses.push(resp);
+        } catch {
+          const resp = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: directPrompt,
+            config: {
+              tools: [{ googleSearch: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          rawResponses.push(resp);
+        }
       }
     } else {
       // MODE B: 2-Pass Parallel Fresh Web Scan (Pass 1: Fan Meetings / GMMTV / Tours; Pass 2: Thai Brand Events / Livestreams / Mascot Collabs)
@@ -824,12 +1104,18 @@ ${sharedRules}`;
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: pass1Prompt,
-          config: { tools: [{ googleSearch: {} }] },
+          config: {
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
         }),
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: pass2Prompt,
-          config: { tools: [{ googleSearch: {} }] },
+          config: {
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
         }),
       ]);
 
@@ -895,15 +1181,21 @@ ${sharedRules}`;
     const validatedEvents: Array<Record<string, unknown>> = [];
     const seenResultKeys = new Set<string>();
 
-    // Cache hydrated X threads by numeric status ID so photos ALWAYS match regardless of domain/username casing
+    // Cache hydrated X threads (by status ID) and Instagram posts (by shortcode)
     const xHydrationByStatusId = new Map<string, HydratedSocialThread | null>();
+    const igHydrationByShortcode = new Map<string, HydratedSocialThread | null>();
     for (const th of hydratedInputThreads) {
-      for (const part of th.parts) {
-        const sid = extractXStatusId(part.url);
-        if (sid) xHydrationByStatusId.set(sid, th);
+      if (th.platform === 'x') {
+        for (const part of th.parts) {
+          const sid = extractXStatusId(part.url);
+          if (sid) xHydrationByStatusId.set(sid, th);
+        }
+        const rootSid = extractXStatusId(th.sourceUrl);
+        if (rootSid) xHydrationByStatusId.set(rootSid, th);
+      } else if (th.platform === 'instagram') {
+        const sc = extractInstagramShortcode(th.sourceUrl);
+        if (sc) igHydrationByShortcode.set(sc, th);
       }
-      const rootSid = extractXStatusId(th.sourceUrl);
-      if (rootSid) xHydrationByStatusId.set(rootSid, th);
     }
 
     for (let i = 0; i < rawEvents.length && validatedEvents.length < 30; i++) {
@@ -1038,11 +1330,13 @@ ${sharedRules}`;
         }
       }
 
-      // Post-hydration: match any X/Twitter link by status ID, attach all thread photos/URLs,
-      // and preserve the EXACT verbatim original-language post/thread text (never translated/paraphrased)
+      // Post-hydration: match X/Twitter links (by status ID) and Instagram links (by shortcode),
+      // attach all thread/post photos & URLs, and preserve the EXACT verbatim original-language text
       const xUrlsToHydrate = [...threadLinks].filter((u) => X_STATUS_URL_REGEX.test(u)).slice(0, 4);
+      const igUrlsToHydrate = [...threadLinks].filter((u) => INSTAGRAM_POST_URL_REGEX.test(u)).slice(0, 4);
       const matchedHydratedParts: Array<{ url: string; text: string }> = [];
       const seenMatchedPartUrls = new Set<string>();
+
       for (const xUrl of xUrlsToHydrate) {
         const sid = extractXStatusId(xUrl);
         if (!sid) continue;
@@ -1069,6 +1363,27 @@ ${sharedRules}`;
         }
       }
 
+      for (const igUrl of igUrlsToHydrate) {
+        const sc = extractInstagramShortcode(igUrl);
+        if (!sc) continue;
+        let hydrated = igHydrationByShortcode.get(sc);
+        if (hydrated === undefined) {
+          hydrated = await hydrateInstagramPost(igUrl);
+          igHydrationByShortcode.set(sc, hydrated);
+        }
+        if (hydrated) {
+          for (const photo of hydrated.allPhotos) addPosterUrl(photo);
+          for (const part of hydrated.parts) {
+            addThreadLink(part.url);
+            const partKey = part.url.toLowerCase();
+            if (part.text && !seenMatchedPartUrls.has(partKey)) {
+              seenMatchedPartUrls.add(partKey);
+              matchedHydratedParts.push({ url: part.url, text: part.text });
+            }
+          }
+        }
+      }
+
       if (matchedHydratedParts.length > 0) {
         // Keep exact original-language text verbatim (with thread parts cleanly separated)
         description = matchedHydratedParts
@@ -1077,7 +1392,7 @@ ${sharedRules}`;
           .slice(0, 5000);
       }
 
-      // Fallback photo & verbatim text attach if Gemini didn't echo the X status URL verbatim for a single pasted thread
+      // Fallback photo & verbatim text attach if Gemini didn't echo the exact social URL for a single pasted post/thread
       if (rawEvents.length === 1 && hydratedInputThreads.length > 0 && posterUrls.length === 0) {
         const fallbackTexts: string[] = [];
         for (const th of hydratedInputThreads) {
@@ -1141,20 +1456,25 @@ ${sharedRules}`;
             }
           : undefined;
 
-      // Robust duplicate check against existing calendar events (URL match, same-date match, or ±1-day strong title match)
+      // Robust duplicate check against existing calendar events (URL match, X/IG ID match, same-date match, or ±1-day strong title match)
       const allTitleTokens = new Set(normTitle.split(' ').filter((w) => w.length >= 3));
       const candidateStatusIds = new Set(
         threadLinks.map((u) => extractXStatusId(u)).filter((id): id is string => Boolean(id))
       );
+      const candidateIgShortcodes = new Set(
+        threadLinks.map((u) => extractInstagramShortcode(u)).filter((id): id is string => Boolean(id))
+      );
 
       let matchedExistingTitle: string | undefined;
       for (const existing of sanitizedExisting) {
-        // 1. Exact source URL or same X status ID match
+        // 1. Exact source URL, same X status ID, or same Instagram shortcode match
         if (existing.link) {
           const existingSid = extractXStatusId(existing.link);
+          const existingIgSc = extractInstagramShortcode(existing.link);
           if (
             threadLinks.some((u) => u.toLowerCase() === existing.link!.toLowerCase()) ||
-            (existingSid && candidateStatusIds.has(existingSid))
+            (existingSid && candidateStatusIds.has(existingSid)) ||
+            (existingIgSc && candidateIgShortcodes.has(existingIgSc))
           ) {
             matchedExistingTitle = existing.title;
             break;

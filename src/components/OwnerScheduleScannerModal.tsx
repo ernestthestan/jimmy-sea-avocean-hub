@@ -281,7 +281,12 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        setScanError(data?.error || 'Could not complete schedule scan. Please try again.');
+        setScanError(
+          data?.error ||
+            (response.status === 504 || response.status === 502
+              ? 'The scan timed out while fetching the link. Please try again.'
+              : `Could not complete schedule scan (HTTP ${response.status}). Please try again.`)
+        );
         return;
       }
 
