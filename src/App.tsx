@@ -4470,11 +4470,16 @@ export default function App() {
 
     // Pre-fill optional Purchasing / Top Spender Period extracted from thread/carousel
     if (candidate.purchasing) {
+      const isFanMeeting =
+        /fan\s*meeting/i.test(candidate.category || '') || /fan\s*meeting/i.test(candidate.title || '');
+      const fanMeetingDeadline = candidate.endDate || candidate.date || '';
       setFormHasPurchasing(true);
       setFormPurchasingAvailability('available');
       setFormPurchasingStartDate(candidate.purchasing.startDate || '');
       setFormPurchasingStartTime(candidate.purchasing.startTime || (is12Hour ? '10:00 AM' : '10:00'));
-      setFormPurchasingEndDate(candidate.purchasing.endDate || '');
+      setFormPurchasingEndDate(
+        isFanMeeting ? (fanMeetingDeadline || candidate.purchasing.endDate || '') : (candidate.purchasing.endDate || '')
+      );
       setFormPurchasingEndTime(candidate.purchasing.endTime || (is12Hour ? '11:59 PM' : '23:59'));
       setFormPurchasingTimezone(tz);
       const purchUrl = candidate.purchasing.url ? normalizeExternalUrl(candidate.purchasing.url) : '';
@@ -4576,7 +4581,10 @@ export default function App() {
               purchasingAvailability: 'available' as const,
               purchasingStartDate: candidate.purchasing.startDate || undefined,
               purchasingStartTime: candidate.purchasing.startTime || undefined,
-              purchasingEndDate: candidate.purchasing.endDate || undefined,
+              purchasingEndDate:
+                (/fan\s*meeting/i.test(candidate.category || '') || /fan\s*meeting/i.test(candidate.title || ''))
+                  ? (candidate.endDate || candidate.date || candidate.purchasing.endDate || undefined)
+                  : (candidate.purchasing.endDate || undefined),
               purchasingEndTime: candidate.purchasing.endTime || undefined,
               purchasingTimezone:
                 candidate.purchasing.startDate || candidate.purchasing.endDate ? tz : undefined,
@@ -4879,7 +4887,12 @@ export default function App() {
         purchasingAvailability: formHasPurchasing ? formPurchasingAvailability : 'available',
         purchasingStartDate: formHasPurchasing && formPurchasingStartDate ? formPurchasingStartDate : undefined,
         purchasingStartTime: formHasPurchasing && formPurchasingStartTime.trim() ? formPurchasingStartTime.trim() : undefined,
-        purchasingEndDate: formHasPurchasing && formPurchasingEndDate ? formPurchasingEndDate : undefined,
+        purchasingEndDate: formHasPurchasing
+          ? (formPurchasingEndDate ||
+              ((/fan\s*meeting/i.test(formCategory) || /fan\s*meeting/i.test(formTitle))
+                ? (formEndDate || formDate || undefined)
+                : undefined))
+          : undefined,
         purchasingEndTime: formHasPurchasing && formPurchasingEndTime.trim() ? formPurchasingEndTime.trim() : undefined,
         purchasingTimezone: formHasPurchasing && formPurchasingStartDate ? formPurchasingTimezone : undefined,
         ...(() => {
@@ -12079,7 +12092,17 @@ export default function App() {
                     <input
                       type="checkbox"
                       checked={formHasPurchasing}
-                      onChange={(e) => setFormHasPurchasing(e.target.checked)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setFormHasPurchasing(checked);
+                        if (
+                          checked &&
+                          !formPurchasingEndDate &&
+                          (/fan\s*meeting/i.test(formCategory) || /fan\s*meeting/i.test(formTitle))
+                        ) {
+                          setFormPurchasingEndDate(formEndDate || formDate || '');
+                        }
+                      }}
                       className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 border-amber-300 dark:border-slate-700 cursor-pointer"
                     />
                     <div className="flex items-center gap-1.5">

@@ -750,7 +750,7 @@ CRITICAL EXTRACTION RULES:
 4. DATES, END DATES & TIMEZONES:
    - Convert Thai Buddhist Era years accurately (e.g. 2569 / 69 = 2026; 2570 / 70 = 2027) to YYYY-MM-DD.
    - ALWAYS include "endDate" (YYYY-MM-DD) whenever an event spans multiple days (e.g. 2-day concerts/fanmeetings, multi-day pop-up stores, exhibitions, or campaigns like "20-22 Dec 2026"). Leave "endDate": "" only for single-day events.
-   - ALWAYS include "endDate" (and "endTime" if stated) inside "registration" and "purchasing" whenever a closing date/deadline is mentioned!
+   - ALWAYS include "endDate" (and "endTime" if stated) inside "registration" and "purchasing" whenever a closing date/deadline is mentioned! For Fan Meetings ("category": "Fan Meeting"), the ticket purchasing deadline ("purchasing.endDate") is ALWAYS the event date itself ("endDate" if multi-day, otherwise "date").
    - Use the event's accurate local timezone code (e.g. "BKK" for Thailand, "HKT" for Hong Kong, "JST" for Japan, "KST" for Korea, "SGT" for Singapore, "CET" for Europe).
    - Format times like "5:00 PM" or "8:00 PM".
 5. PHYSICAL VENUE (GOOGLE MAPS) vs ONLINE LIVESTREAM (SOCIAL PAGE):
@@ -787,7 +787,7 @@ ${jsonSchemaInstructions}`;
 1. STRICTLY EXCLUDE ALREADY-SCHEDULED EVENTS: Do NOT return any event that is already listed in "Already on calendar" below! Search specifically for NEWLY ANNOUNCED events that are NOT yet on that list.
 2. PRESERVE ORIGINAL LANGUAGE (DO NOT TRANSLATE): If a post or announcement is in Thai, Chinese, Japanese, Korean, Spanish, or any other language (or mixed), KEEP "title", "description", "location", and notes in the ORIGINAL language of that post — NEVER translate it into English!
 3. MERGE THREADS & CAPTURE ALL PHOTOS: If an announcement has continuing thread replies, carousel slides, or multiple photos for the same event, merge them into ONE event and include all verified direct https:// image URLs in "posterUrls" and post URLs in "threadLinks".
-4. EXTRACT SUB-PERIODS & END DATES: ALWAYS include "endDate" (YYYY-MM-DD) for multi-day events (pop-ups, festivals, 2-day shows), and include start/end dates for Registration, Ticket Sale / Purchasing / Top Spender, and Winner Announcement if announced (keeping notes in the original language).
+4. EXTRACT SUB-PERIODS & END DATES: ALWAYS include "endDate" (YYYY-MM-DD) for multi-day events (pop-ups, festivals, 2-day shows), and include start/end dates for Registration, Ticket Sale / Purchasing / Top Spender, and Winner Announcement if announced (keeping notes in the original language). For Fan Meetings ("category": "Fan Meeting"), ALWAYS set "purchasing.endDate" to the event date itself ("endDate" if multi-day, otherwise "date").
 5. VENUE MAPS vs LIVE SOCIAL PAGE: For a physical venue, provide "location" and its Google Maps URL in "locationUrl" ("isOnlineOnly": false). For an online-only livestream (TikTok Live, Facebook Live, YouTube Live, Instagram Live, Shopee/Lazada Live, etc.), leave "location": "" and "locationUrl": "", set "isOnlineOnly": true, and search for the official host/brand social media page URL (e.g. https://www.tiktok.com/@...) to put in "watchPlatforms". If an in-person event is also streamed live, include both!
 6. STRICT FACTUALITY: ONLY include REAL, verifiable events found in your web search results. NEVER invent or guess dates or URLs. If no NEW events beyond the already-listed ones are found, return "events": [].
 7. Convert Thai Buddhist Era years accurately (2569 / 69 = 2026; 2570 / 70 = 2027) to YYYY-MM-DD.
@@ -1109,19 +1109,25 @@ ${sharedRules}`;
           : undefined;
 
       const purchObj = ev.purchasing && typeof ev.purchasing === 'object' ? ev.purchasing : null;
+      const isFanMeeting = category === 'Fan Meeting' || /fan\s*meeting/i.test(title);
       const purchasingStartDate = sanitizeOptionalDateKey(purchObj?.startDate);
-      const purchasingEndDate = sanitizeOptionalDateKey(purchObj?.endDate);
-      const purchasing =
-        purchasingStartDate || purchasingEndDate || sanitizeOptionalString(purchObj?.notes, 600) || sanitizeHttpUrl(purchObj?.url)
-          ? {
-              startDate: purchasingStartDate,
-              startTime: sanitizeOptionalString(purchObj?.startTime, 32),
-              endDate: purchasingEndDate,
-              endTime: sanitizeOptionalString(purchObj?.endTime, 32),
-              url: sanitizeHttpUrl(purchObj?.url) || undefined,
-              notes: sanitizeOptionalString(purchObj?.notes, 600),
-            }
-          : undefined;
+      const rawPurchasingEndDate = sanitizeOptionalDateKey(purchObj?.endDate);
+      const hasPurchasingInfo = Boolean(
+        purchasingStartDate || rawPurchasingEndDate || sanitizeOptionalString(purchObj?.notes, 600) || sanitizeHttpUrl(purchObj?.url)
+      );
+      const purchasingEndDate = hasPurchasingInfo && isFanMeeting
+        ? (endDate || date)
+        : rawPurchasingEndDate;
+      const purchasing = hasPurchasingInfo
+        ? {
+            startDate: purchasingStartDate,
+            startTime: sanitizeOptionalString(purchObj?.startTime, 32),
+            endDate: purchasingEndDate,
+            endTime: sanitizeOptionalString(purchObj?.endTime, 32),
+            url: sanitizeHttpUrl(purchObj?.url) || undefined,
+            notes: sanitizeOptionalString(purchObj?.notes, 600),
+          }
+        : undefined;
 
       const winObj = ev.winnerAnnouncement && typeof ev.winnerAnnouncement === 'object' ? ev.winnerAnnouncement : null;
       const winnerDate = sanitizeOptionalDateKey(winObj?.date);
