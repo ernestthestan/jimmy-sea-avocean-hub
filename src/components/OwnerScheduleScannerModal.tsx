@@ -264,6 +264,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
 
       const response = await fetch('/api/owner/scan-schedules', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -283,9 +284,11 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       if (!response.ok) {
         setScanError(
           data?.error ||
-            (response.status === 504 || response.status === 502
-              ? 'The scan timed out while fetching the link. Please try again.'
-              : `Could not complete schedule scan (HTTP ${response.status}). Please try again.`)
+            (response.status === 405
+              ? 'This live site is currently serving static files only (HTTP 405). Redeploy with the updated Cloudflare Worker (and GEMINI_API_KEY secret) or run the scan from your AI Studio app URL.'
+              : response.status === 504 || response.status === 502
+                ? 'The scan timed out while fetching the link. Please try again.'
+                : `Could not complete schedule scan (HTTP ${response.status}). Please try again.`)
         );
         return;
       }
