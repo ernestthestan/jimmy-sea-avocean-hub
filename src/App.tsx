@@ -77,7 +77,8 @@ import {
   Film,
   RefreshCw,
   Heart,
-  ShoppingBag
+  ShoppingBag,
+  Radar
 } from 'lucide-react';
 import {
   testFirestoreConnection,
@@ -133,6 +134,10 @@ import { FanHub } from './components/FanHub';
 import type { FanClub, FoodSupportProject } from './types/fanhub';
 import { INITIAL_FAN_CLUBS, INITIAL_FOOD_SUPPORT_PROJECTS } from './data/initialFanHubData';
 import { ProjectsHub } from './components/ProjectsHub';
+import {
+  OwnerScheduleScannerModal,
+  type ScannedScheduleCandidate
+} from './components/OwnerScheduleScannerModal';
 import type { CareerProject, ActorProfile } from './types/projects';
 import { INITIAL_ACTOR_PROFILES } from './data/initialActorProfiles';
 import { INITIAL_CAREER_PROJECTS } from './data/initialProjects';
@@ -2523,6 +2528,7 @@ export default function App() {
   });
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
   const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
+  const [scheduleScannerModalOpen, setScheduleScannerModalOpen] = useState<boolean>(false);
   const [myRemindersModalOpen, setMyRemindersModalOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedHashtags, setCopiedHashtags] = useState<boolean>(false);
@@ -3936,6 +3942,7 @@ export default function App() {
     setUserRole('visitor');
     setCurrentAccount(null);
     setIsEditMode(false);
+    setScheduleScannerModalOpen(false);
     try {
       localStorage.removeItem('avocean_current_account');
       localStorage.setItem(STORAGE_ROLE_KEY, 'visitor');
@@ -3973,6 +3980,13 @@ export default function App() {
     try {
       const res = await updateAdminAccountPassword(changePassEmail, currentPasswordInput, newPasswordInput);
       if (res.success) {
+        if (currentAccount && currentAccount.email.toLowerCase() === changePassEmail.trim().toLowerCase()) {
+          const updatedSession = { ...currentAccount, password: newPasswordInput.trim() };
+          setCurrentAccount(updatedSession);
+          try {
+            localStorage.setItem('avocean_current_account', JSON.stringify(updatedSession));
+          } catch {}
+        }
         setChangePasswordModalOpen(false);
         setCurrentPasswordInput('');
         setNewPasswordInput('');
@@ -4367,6 +4381,251 @@ export default function App() {
     setFormNewWinnerMediaInput('');
     setShowTimeAdjuster(true);
     setEventModalOpen(true);
+  };
+
+  // Owner-Only: Open Add Event Modal pre-filled from a scanned web schedule candidate
+  const openAddEventModalWithDraft = (candidate: ScannedScheduleCandidate) => {
+    if (!isOwner) return;
+    setScheduleScannerModalOpen(false);
+    openAddEventModal(candidate.date || selectedDateStr);
+    setFormTitle(candidate.title || '');
+    setFormDate(candidate.date || selectedDateStr);
+    const hasEnd = Boolean(candidate.endDate && candidate.endDate > candidate.date);
+    setFormIsMultiDay(hasEnd);
+    setFormEndDate(hasEnd && candidate.endDate ? candidate.endDate : '');
+    const isAllDay = Boolean(candidate.isAllDay || !candidate.time);
+    setFormIsAllDay(isAllDay);
+    if (!isAllDay && candidate.time) {
+      setFormTime(is12Hour ? formatTime12h(candidate.time) : candidate.time);
+      setFormEndTime(candidate.endTime ? (is12Hour ? formatTime12h(candidate.endTime) : candidate.endTime) : '');
+    } else {
+      setFormTime(is12Hour ? '6:00 PM' : '18:00');
+      setFormEndTime('');
+    }
+    const tz = candidate.timezone || 'BKK';
+    const matchedTz = ALL_TIMEZONES.find((t) => t.code === tz);
+    if (matchedTz) {
+      setFormTimezone(matchedTz.code);
+      setCustomTimezone('');
+    } else {
+      setFormTimezone('CUSTOM');
+      setCustomTimezone(tz);
+    }
+    setShowTimeAdjuster(!isAllDay);
+    setFormLocation(candidate.location || '');
+    setFormLocationUrl(candidate.locationUrl ? normalizeExternalUrl(candidate.locationUrl) : '');
+    setFormMembers(candidate.members && candidate.members.length > 0 ? candidate.members : ['jimmy', 'sea']);
+    setFormCategory(candidate.category || 'Event');
+
+    const primaryLink = candidate.link ? normalizeExternalUrl(candidate.link) : '';
+    setFormLink(primaryLink);
+
+    // Pre-fill all multi-photo posters extracted from the post / thread / carousel
+    const cleanPosters = (candidate.posterUrls || [])
+      .map((u) => normalizeExternalUrl(u))
+      .filter(Boolean);
+    setFormPosterUrls(cleanPosters);
+    setFormPosterUrl(cleanPosters[0] || '');
+    setFormPosterFit('contain');
+
+    // Combine description with any additional thread continuation links
+    const extraThreadLinks = (candidate.threadLinks || [])
+      .map((u) => normalizeExternalUrl(u))
+      .filter((u) => Boolean(u) && u !== primaryLink);
+    let combinedDesc = (candidate.description || '').trim();
+    if (extraThreadLinks.length > 0) {
+      const threadBlock = `Thread / Continuation Links:\n${extraThreadLinks.join('\n')}`;
+      combinedDesc = combinedDesc ? `${combinedDesc}\n\n${threadBlock}` : threadBlock;
+    }
+    setFormDescription(combinedDesc);
+    setIsExtendedDescEditor(combinedDesc.length > 200 || combinedDesc.split('\n').length > 5);
+    setFormHashtags(candidate.hashtags || '#JimmySea #AVOCEAN');
+
+    // Pre-fill extracted live / social media watch pages (TikTok Live, Facebook Live, YouTube, etc.)
+    const cleanWatchPlatforms: WatchPlatform[] = (candidate.watchPlatforms || [])
+      .map((wp, idx) => {
+        const cleanUrl = normalizeExternalUrl(wp.url);
+        if (!cleanUrl) return null;
+        return {
+          id: wp.id || `wp-${Date.now()}-${idx}`,
+          name: (wp.name || wp.platform || 'Live').trim(),
+          platform: (wp.platform || 'Live Stream').trim(),
+          url: cleanUrl,
+        };
+      })
+      .filter((wp): wp is WatchPlatform => Boolean(wp));
+    setFormWatchPlatforms(cleanWatchPlatforms);
+
+    // Pre-fill optional Registration Period extracted from thread/carousel
+    if (candidate.registration) {
+      setFormHasRegistration(true);
+      setFormRegStartDate(candidate.registration.startDate || '');
+      setFormRegStartTime(candidate.registration.startTime || (is12Hour ? '10:00 AM' : '10:00'));
+      setFormRegEndDate(candidate.registration.endDate || '');
+      setFormRegEndTime(candidate.registration.endTime || (is12Hour ? '6:00 PM' : '18:00'));
+      setFormRegTimezone(tz);
+      setFormRegUrl(candidate.registration.url ? normalizeExternalUrl(candidate.registration.url) : '');
+      setFormRegNotes(candidate.registration.notes || '');
+    }
+
+    // Pre-fill optional Purchasing / Top Spender Period extracted from thread/carousel
+    if (candidate.purchasing) {
+      setFormHasPurchasing(true);
+      setFormPurchasingAvailability('available');
+      setFormPurchasingStartDate(candidate.purchasing.startDate || '');
+      setFormPurchasingStartTime(candidate.purchasing.startTime || (is12Hour ? '10:00 AM' : '10:00'));
+      setFormPurchasingEndDate(candidate.purchasing.endDate || '');
+      setFormPurchasingEndTime(candidate.purchasing.endTime || (is12Hour ? '11:59 PM' : '23:59'));
+      setFormPurchasingTimezone(tz);
+      const purchUrl = candidate.purchasing.url ? normalizeExternalUrl(candidate.purchasing.url) : '';
+      setFormPurchasingUrl(purchUrl);
+      setFormPurchasingLinks(
+        purchUrl
+          ? [{ label: inferPurchasingStoreLabel(purchUrl), url: purchUrl }]
+          : []
+      );
+      setFormPurchasingNotes(candidate.purchasing.notes || '');
+    }
+
+    // Pre-fill optional Winner Announcement extracted from thread/carousel
+    if (candidate.winnerAnnouncement) {
+      setFormHasWinnerAnnouncement(true);
+      setFormWinnerAnnouncementDate(candidate.winnerAnnouncement.date || '');
+      setFormWinnerAnnouncementTime(candidate.winnerAnnouncement.time || (is12Hour ? '6:00 PM' : '18:00'));
+      setFormWinnerAnnouncementTimezone(tz);
+      setFormWinnerAnnouncementUrl(
+        candidate.winnerAnnouncement.url ? normalizeExternalUrl(candidate.winnerAnnouncement.url) : ''
+      );
+      setFormWinnerAnnouncementNotes(candidate.winnerAnnouncement.notes || '');
+    }
+  };
+
+  // Owner-Only: Directly approve and save a scanned schedule candidate to Cloud Firestore
+  const handleApproveScannedEvent = async (candidate: ScannedScheduleCandidate): Promise<boolean> => {
+    if (!isOwner) return false;
+    try {
+      const isAllDay = Boolean(candidate.isAllDay || !candidate.time);
+      const tz = candidate.timezone || 'BKK';
+      const safeLink = candidate.link ? normalizeExternalUrl(candidate.link) : '';
+      const cleanPosters = (candidate.posterUrls || [])
+        .map((u) => normalizeExternalUrl(u))
+        .filter(Boolean);
+
+      const extraThreadLinks = (candidate.threadLinks || [])
+        .map((u) => normalizeExternalUrl(u))
+        .filter((u) => Boolean(u) && u !== safeLink);
+      let combinedDesc = (candidate.description || '').trim();
+      if (extraThreadLinks.length > 0) {
+        const threadBlock = `Thread / Continuation Links:\n${extraThreadLinks.join('\n')}`;
+        combinedDesc = combinedDesc ? `${combinedDesc}\n\n${threadBlock}` : threadBlock;
+      }
+
+      const purchUrl = candidate.purchasing?.url ? normalizeExternalUrl(candidate.purchasing.url) : '';
+      const cleanWatchPlatforms: WatchPlatform[] = (candidate.watchPlatforms || [])
+        .map((wp, idx) => {
+          const cleanUrl = normalizeExternalUrl(wp.url);
+          if (!cleanUrl) return null;
+          return {
+            id: wp.id || `wp-${Date.now()}-${idx}`,
+            name: (wp.name || wp.platform || 'Live').trim(),
+            platform: (wp.platform || 'Live Stream').trim(),
+            url: cleanUrl,
+          };
+        })
+        .filter((wp): wp is WatchPlatform => Boolean(wp));
+
+      const newEvent: ScheduleEvent = {
+        id: `ev-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        title: candidate.title.trim(),
+        date: candidate.date,
+        endDate: candidate.endDate && candidate.endDate > candidate.date ? candidate.endDate : undefined,
+        isAllDay,
+        isRecurringYearly: false,
+        time: isAllDay ? 'All Day' : (candidate.time || '').trim(),
+        endTime: isAllDay ? undefined : (candidate.endTime?.trim() || undefined),
+        timezone: isAllDay ? undefined : tz,
+        location: (candidate.location || '').trim(),
+        locationUrl: candidate.locationUrl ? normalizeExternalUrl(candidate.locationUrl) : '',
+        posterUrl: cleanPosters[0] || '',
+        posterUrls: cleanPosters.length > 0 ? cleanPosters : undefined,
+        posterFit: 'contain',
+        members: candidate.members && candidate.members.length > 0 ? candidate.members : ['jimmy', 'sea'],
+        category: candidate.category || 'Event',
+        link: safeLink,
+        description: combinedDesc,
+        hashtags: (candidate.hashtags || '#JimmySea #AVOCEAN').trim(),
+        watchPlatforms: cleanWatchPlatforms,
+        // Registration Period from thread/carousel
+        ...(candidate.registration
+          ? {
+              hasRegistration: true,
+              registrationStartDate: candidate.registration.startDate || undefined,
+              registrationStartTime: candidate.registration.startTime || undefined,
+              registrationEndDate: candidate.registration.endDate || undefined,
+              registrationEndTime: candidate.registration.endTime || undefined,
+              registrationTimezone:
+                candidate.registration.startDate || candidate.registration.endDate ? tz : undefined,
+              registrationUrl: candidate.registration.url ? normalizeExternalUrl(candidate.registration.url) : undefined,
+              registrationNotes: candidate.registration.notes || undefined,
+            }
+          : {}),
+        // Purchasing / Top Spender Period from thread/carousel
+        ...(candidate.purchasing
+          ? {
+              hasPurchasingPeriod: true,
+              purchasingAvailability: 'available' as const,
+              purchasingStartDate: candidate.purchasing.startDate || undefined,
+              purchasingStartTime: candidate.purchasing.startTime || undefined,
+              purchasingEndDate: candidate.purchasing.endDate || undefined,
+              purchasingEndTime: candidate.purchasing.endTime || undefined,
+              purchasingTimezone:
+                candidate.purchasing.startDate || candidate.purchasing.endDate ? tz : undefined,
+              purchasingUrl: purchUrl,
+              purchasingLinks: purchUrl
+                ? [{ label: inferPurchasingStoreLabel(purchUrl), url: purchUrl }]
+                : [],
+              purchasingNotes: candidate.purchasing.notes || undefined,
+            }
+          : {}),
+        // Winner Announcement from thread/carousel
+        ...(candidate.winnerAnnouncement
+          ? {
+              hasWinnerAnnouncement: true,
+              winnerAnnouncementDate: candidate.winnerAnnouncement.date || undefined,
+              winnerAnnouncementTime: candidate.winnerAnnouncement.time || undefined,
+              winnerAnnouncementTimezone: candidate.winnerAnnouncement.date ? tz : undefined,
+              winnerAnnouncementUrl: candidate.winnerAnnouncement.url
+                ? normalizeExternalUrl(candidate.winnerAnnouncement.url)
+                : undefined,
+              winnerAnnouncementNotes: candidate.winnerAnnouncement.notes || undefined,
+            }
+          : {}),
+      };
+
+      await saveEventToFirestore(newEvent);
+
+      setEvents((prev) => [...prev, newEvent]);
+
+      recordAuditLog({
+        userEmail: currentUserEmail,
+        role: 'owner',
+        actionType: 'create_event',
+        details: `Approved scanned schedule "${newEvent.title}" (${newEvent.date}${newEvent.time ? ` at ${newEvent.time}` : ''}${cleanPosters.length > 0 ? `, ${cleanPosters.length} photo${cleanPosters.length === 1 ? '' : 's'}` : ''})`
+      }).catch(() => {});
+
+      setSelectedDateStr(newEvent.date);
+      setSelectedDayActiveEventId(null);
+      const dt = parseDateKey(newEvent.date);
+      setCurrentMonthDate(new Date(dt.getFullYear(), dt.getMonth(), 1));
+      showToast(
+        `Added "${newEvent.title}"${cleanPosters.length > 0 ? ` with ${cleanPosters.length} photo${cleanPosters.length === 1 ? '' : 's'}` : ''} and synced to Cloud Firestore!`
+      );
+      return true;
+    } catch (err: any) {
+      console.error('Could not save approved scanned event:', err);
+      showToast(`Could not add event: ${err?.message || 'Please check your connection and try again.'}`);
+      return false;
+    }
   };
 
   // Open Edit Event Modal
@@ -7323,6 +7582,7 @@ export default function App() {
       auditModalOpen ||
       settingsModalOpen ||
       backupModalOpen ||
+      scheduleScannerModalOpen ||
       leaveMessageModalOpen ||
       inboxModalOpen ||
       bannerPhotosModalOpen ||
@@ -7619,6 +7879,15 @@ export default function App() {
             <div className="flex items-center gap-2 flex-wrap">
               {isOwner ? (
                 <>
+                  <button
+                    onClick={() => setScheduleScannerModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs border border-emerald-500/80 transition-all cursor-pointer active:scale-95"
+                    title="Owner Only: Search live web & GMMTV announcements for new Jimmy, Sea & Avocean schedules"
+                  >
+                    <Radar className="w-3.5 h-3.5" />
+                    <span>Check New Schedules</span>
+                  </button>
+
                   <button
                     onClick={openSettingsModal}
                     className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 text-[#1A3668] dark:text-slate-200 hover:bg-purple-50 dark:hover:bg-slate-700 shadow-xs border border-purple-100 dark:border-slate-700 transition-all cursor-pointer"
@@ -14874,6 +15143,22 @@ export default function App() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* OWNER-ONLY MODAL: AUTO SCHEDULE SCANNER & APPROVAL QUEUE       */}
+      {/* ============================================================== */}
+      {isOwner && scheduleScannerModalOpen && (
+        <OwnerScheduleScannerModal
+          isOpen={scheduleScannerModalOpen}
+          onClose={() => setScheduleScannerModalOpen(false)}
+          ownerEmail={currentAccount?.email || currentUserEmail}
+          ownerPassword={currentAccount?.password}
+          currentMonthDate={currentMonthDate}
+          existingEvents={events}
+          onApproveCandidate={handleApproveScannedEvent}
+          onEditCandidate={openAddEventModalWithDraft}
+        />
       )}
 
       {/* ============================================================== */}
