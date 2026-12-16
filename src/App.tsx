@@ -4189,12 +4189,13 @@ export default function App() {
   }, [filteredEvents]);
 
   // Purchasing timeline phase for dot color-coding:
-  // 'active' (green) | 'upcoming' (orange) | 'ending_soon' (red) | 'closed' (hidden from top box)
+  // 'active' (green) | 'upcoming' (yellow) | 'ending_soon' (orange) | 'sold_out' (red) | 'closed' (past/ended slate)
   const getPurchasingTimelinePhase = (
     ev: ScheduleEvent
-  ): 'active' | 'upcoming' | 'ending_soon' | 'closed' => {
+  ): 'active' | 'upcoming' | 'ending_soon' | 'sold_out' | 'closed' => {
     const pInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
-    if (pInfo.status === 'closed' || pInfo.status === 'sold_out' || pInfo.status === 'none') return 'closed';
+    if (pInfo.status === 'sold_out') return 'sold_out';
+    if (pInfo.status === 'closed' || pInfo.status === 'none') return 'closed';
     if (pInfo.status === 'upcoming') return 'upcoming';
 
     const startDate = ev.purchasingStartDate || '';
@@ -4227,7 +4228,7 @@ export default function App() {
   };
 
   // Purchasing periods overlapping the currently displayed calendar month (Option 3 banner strip)
-  // Excludes already-closed purchasing timelines so finished campaigns don't clutter the box
+  // Keeps past & sold-out timelines visible per month so historical months stay browsable too
   const monthPurchasingPeriods = useMemo(() => {
     const year = currentMonthDate.getFullYear();
     const month = currentMonthDate.getMonth();
@@ -4240,15 +4241,16 @@ export default function App() {
       const start = ev.purchasingStartDate || ev.purchasingEndDate || '';
       const end = ev.purchasingEndDate || start;
       if (!start) return false;
-      if (!(start <= monthEndKey && end >= monthStartKey)) return false;
-      return getPurchasingTimelinePhase(ev) !== 'closed';
+      return start <= monthEndKey && end >= monthStartKey;
     });
 
     const phaseRank = (ev: ScheduleEvent) => {
       const ph = getPurchasingTimelinePhase(ev);
       if (ph === 'ending_soon') return 0;
       if (ph === 'active') return 1;
-      return 2;
+      if (ph === 'upcoming') return 2;
+      if (ph === 'sold_out') return 3;
+      return 4;
     };
 
     return list.sort((a, b) => {
@@ -8604,8 +8606,12 @@ export default function App() {
                         <span>Upcoming</span>
                       </span>
                       <span className="inline-flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-red-500" />
+                        <span className="w-2 h-2 rounded-full bg-orange-500" />
                         <span>Almost Done</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-full bg-red-500" />
+                        <span>Sold Out</span>
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Crown className="w-3 h-3 text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80 shrink-0" />
@@ -8633,13 +8639,19 @@ export default function App() {
                           ? 'Almost Done'
                           : phase === 'active'
                             ? 'Active / Ongoing'
-                            : 'Upcoming';
+                            : phase === 'upcoming'
+                              ? 'Upcoming'
+                              : phase === 'sold_out'
+                                ? 'Sold Out'
+                                : 'Ended';
                       return (
                         <button
                           key={`month-purch-${ev.id}`}
                           type="button"
                           onClick={() => jumpToEventOnCalendar(ev)}
-                          className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/75 hover:bg-white dark:hover:bg-slate-800 border ${currentAccent.boxItemBorder} shadow-2xs transition-all cursor-pointer group`}
+                          className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/75 hover:bg-white dark:hover:bg-slate-800 border ${currentAccent.boxItemBorder} shadow-2xs transition-all cursor-pointer group ${
+                            phase === 'closed' ? 'opacity-75 hover:opacity-100' : ''
+                          }`}
                           title={`${phaseLabel} · Jump to ${ev.title} (${mainEventShort})`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
@@ -8661,10 +8673,14 @@ export default function App() {
                               title={phaseLabel}
                               className={`w-2 h-2 rounded-full shrink-0 ${
                                 phase === 'ending_soon'
-                                  ? 'bg-red-500 animate-pulse'
+                                  ? 'bg-orange-500 animate-pulse'
                                   : phase === 'active'
                                     ? 'bg-emerald-500 animate-pulse'
-                                    : 'bg-yellow-400 ring-1 ring-yellow-500/40'
+                                    : phase === 'upcoming'
+                                      ? 'bg-yellow-400 ring-1 ring-yellow-500/40'
+                                      : phase === 'sold_out'
+                                        ? 'bg-red-500'
+                                        : 'bg-slate-400 dark:bg-slate-500'
                               }`}
                             />
                             <div className="min-w-0 flex items-center gap-1.5 flex-wrap text-[11px] sm:text-xs">
@@ -8674,6 +8690,11 @@ export default function App() {
                               <span className={`text-[10px] font-bold ${currentAccent.boxPill} px-1.5 py-0.5 rounded-md shrink-0`}>
                                 {formatPurchasingSchedule(ev, is12Hour)}
                               </span>
+                              {phase === 'sold_out' && (
+                                <span className="text-[9.5px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 shrink-0">
+                                  Sold Out
+                                </span>
+                              )}
                             </div>
                           </div>
                           <span className={`text-[10px] font-extrabold ${currentAccent.boxLinkText} group-hover:translate-x-0.5 transition-transform shrink-0 whitespace-nowrap`}>
@@ -8728,29 +8749,25 @@ export default function App() {
                         ...(purchasingDay?.ends || [])
                       ];
                       const milestonePhases = milestoneEvents.map((ev) => getPurchasingTimelinePhase(ev));
-                      const milestoneDotPhase: 'ending_soon' | 'active' | 'upcoming' | null =
+                      const milestoneDotPhase: 'ending_soon' | 'active' | 'upcoming' | 'sold_out' | null =
                         milestonePhases.includes('ending_soon')
                           ? 'ending_soon'
                           : milestonePhases.includes('active')
                             ? 'active'
                             : milestonePhases.includes('upcoming')
                               ? 'upcoming'
-                              : null;
+                              : milestonePhases.includes('sold_out')
+                                ? 'sold_out'
+                                : null;
 
-                      const isPastCalendarDay = cell.dateStr < todayDateStr;
-
-                      // Individual member-colored underline tracks for active/upcoming purchasing timelines on today & future dates
-                      // Past calendar days (in visitor's local timezone) & closed campaigns hide day-by-day underlines to keep the calendar clean.
+                      // Show member-colored underline tracks for ALL purchasing timelines covering this date
+                      // (including start/end/single-day dates, sold-out campaigns, and past months).
                       // Sorted consistently by start date so overlapping timelines keep the same vertical lane across days.
-                      const purchasingLineEvents = isPastCalendarDay
-                        ? []
-                        : (purchasingDay?.active || [])
-                            .filter((ev) => getPurchasingTimelinePhase(ev) !== 'closed')
-                            .sort(
-                              (a, b) =>
-                                (a.purchasingStartDate || '').localeCompare(b.purchasingStartDate || '') ||
-                                a.id.localeCompare(b.id)
-                            );
+                      const visiblePurchasingLines = [...(purchasingDay?.active || [])].sort(
+                        (a, b) =>
+                          (a.purchasingStartDate || '').localeCompare(b.purchasingStartDate || '') ||
+                          a.id.localeCompare(b.id)
+                      );
                       const getEventUnderlineStyle = (ev: ScheduleEvent): React.CSSProperties => {
                         const rawIds = Array.from(new Set(ev.members || []));
                         const orderedIds = [
@@ -8766,16 +8783,6 @@ export default function App() {
                         }
                         return { backgroundColor: currentAccent.colorHex };
                       };
-                      // Campaigns that are mid-span (continuing through this date, not starting/ending today)
-                      const continuingPurchasingLineEvents = purchasingLineEvents.filter(
-                        (ev) =>
-                          ev.purchasingStartDate !== cell.dateStr &&
-                          (ev.purchasingEndDate || ev.purchasingStartDate) !== cell.dateStr
-                      );
-                      const visiblePurchasingLines =
-                        hasPurchasingStart || hasPurchasingEnd
-                          ? continuingPurchasingLineEvents
-                          : purchasingLineEvents;
 
                       const dayWinnerAnnouncements = (winnerAnnouncementsByDate[cell.dateStr] || []).filter(
                         (ev) => ev.date !== cell.dateStr
@@ -8932,14 +8939,18 @@ export default function App() {
                                       ? 'Almost Done'
                                       : milestoneDotPhase === 'active'
                                         ? 'Active / Ongoing'
-                                        : 'Upcoming'
+                                        : milestoneDotPhase === 'sold_out'
+                                          ? 'Sold Out'
+                                          : 'Upcoming'
                                   }
                                   className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full ${
                                     milestoneDotPhase === 'ending_soon'
-                                      ? 'bg-red-500 dark:bg-red-400 animate-pulse'
+                                      ? 'bg-orange-500 dark:bg-orange-400 animate-pulse'
                                       : milestoneDotPhase === 'active'
                                         ? 'bg-emerald-500 dark:bg-emerald-400'
-                                        : 'bg-yellow-400 dark:bg-yellow-400 ring-1 ring-yellow-500/40'
+                                        : milestoneDotPhase === 'sold_out'
+                                          ? 'bg-red-500 dark:bg-red-400'
+                                          : 'bg-yellow-400 dark:bg-yellow-400 ring-1 ring-yellow-500/40'
                                   }`}
                                 />
                               )}
@@ -9003,34 +9014,44 @@ export default function App() {
                                   className={`inline-flex items-center gap-0.5 px-1 sm:px-1.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-black leading-none tracking-tight border max-w-full truncate ${
                                     !milestoneDotPhase
                                       ? 'bg-slate-100/90 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'
-                                      : milestoneDotPhase === 'ending_soon' || (hasPurchasingEnd && !hasPurchasingStart)
+                                      : milestoneDotPhase === 'sold_out'
                                         ? 'bg-red-100/95 dark:bg-red-950/90 text-red-800 dark:text-red-200 border-red-300/80 dark:border-red-700'
-                                        : milestoneDotPhase === 'active'
-                                          ? 'bg-emerald-100/95 dark:bg-emerald-950/90 text-emerald-900 dark:text-emerald-200 border-emerald-300/80 dark:border-emerald-700'
-                                          : 'bg-yellow-100/95 dark:bg-yellow-950/90 text-yellow-900 dark:text-yellow-200 border-yellow-300/90 dark:border-yellow-700'
+                                        : milestoneDotPhase === 'ending_soon' || (hasPurchasingEnd && !hasPurchasingStart)
+                                          ? 'bg-orange-100/95 dark:bg-orange-950/90 text-orange-800 dark:text-orange-200 border-orange-300/80 dark:border-orange-700'
+                                          : milestoneDotPhase === 'active'
+                                            ? 'bg-emerald-100/95 dark:bg-emerald-950/90 text-emerald-900 dark:text-emerald-200 border-emerald-300/80 dark:border-emerald-700'
+                                            : 'bg-yellow-100/95 dark:bg-yellow-950/90 text-yellow-900 dark:text-yellow-200 border-yellow-300/90 dark:border-yellow-700'
                                   }`}
                                 >
                                   <span>🛍️</span>
                                   <span>
-                                    {isSingleDayPurchasing
-                                      ? 'Buy'
-                                      : hasPurchasingStart && hasPurchasingEnd
-                                        ? 'Start/End'
-                                        : hasPurchasingStart
-                                          ? 'Starts'
-                                          : 'Ends'}
+                                    {milestoneDotPhase === 'sold_out'
+                                      ? 'Sold Out'
+                                      : isSingleDayPurchasing
+                                        ? 'Buy'
+                                        : hasPurchasingStart && hasPurchasingEnd
+                                          ? 'Start/End'
+                                          : hasPurchasingStart
+                                            ? 'Starts'
+                                            : 'Ends'}
                                   </span>
                                 </span>
                               )}
 
-                              {visiblePurchasingLines.slice(0, 4).map((pEv) => (
-                                <span
-                                  key={`purch-line-${cell.dateStr}-${pEv.id}`}
-                                  style={getEventUnderlineStyle(pEv)}
-                                  className="w-7 sm:w-10 md:w-11 h-[3px] sm:h-[3.5px] rounded-full opacity-90"
-                                  title={`🛍️ ${pEv.title} (${formatPurchasingSchedule(pEv, is12Hour)})`}
-                                />
-                              ))}
+                              {visiblePurchasingLines.slice(0, 6).map((pEv) => {
+                                const linePhase = getPurchasingTimelinePhase(pEv);
+                                const isMutedLine = linePhase === 'closed';
+                                return (
+                                  <span
+                                    key={`purch-line-${cell.dateStr}-${pEv.id}`}
+                                    style={getEventUnderlineStyle(pEv)}
+                                    className={`w-7 sm:w-10 md:w-11 h-[3px] sm:h-[3.5px] rounded-full ${
+                                      isMutedLine ? 'opacity-50' : 'opacity-95'
+                                    }`}
+                                    title={`🛍️ ${pEv.title} (${formatPurchasingSchedule(pEv, is12Hour)})${linePhase === 'sold_out' ? ' · Sold Out' : linePhase === 'closed' ? ' · Ended' : ''}`}
+                                  />
+                                );
+                              })}
                             </div>
                           )}
                           </button>
@@ -9171,7 +9192,7 @@ export default function App() {
                                 pInfo.status === 'sold_out'
                                   ? 'bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 border-red-300 dark:border-red-700'
                                   : phase === 'ending_soon'
-                                    ? 'bg-red-100 dark:bg-red-950/80 text-red-800 dark:text-red-300 border-red-300 dark:border-red-700'
+                                    ? 'bg-orange-100 dark:bg-orange-950/80 text-orange-800 dark:text-orange-300 border-orange-300 dark:border-orange-700'
                                     : phase === 'active'
                                       ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
                                       : phase === 'upcoming'
@@ -9184,7 +9205,7 @@ export default function App() {
                                   pInfo.status === 'sold_out'
                                     ? 'bg-red-500'
                                     : phase === 'ending_soon'
-                                      ? 'bg-red-500 animate-pulse'
+                                      ? 'bg-orange-500 animate-pulse'
                                       : phase === 'active'
                                         ? 'bg-emerald-500 animate-pulse'
                                         : phase === 'upcoming'
