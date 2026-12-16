@@ -167,6 +167,36 @@ function addDaysToDateKey(dateKey: string, days: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
+const THAI_SHORT_MONTHS = [
+  'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+  'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+];
+
+const THAI_FULL_MONTHS = [
+  'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
+  'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม',
+];
+
+function buildThaiWindowMonthHints(windowStart: string, windowEnd: string): string {
+  const [sy, sm] = windowStart.split('-').map(Number);
+  const [ey, em] = windowEnd.split('-').map(Number);
+  if (!sy || !sm || !ey || !em) return 'ธ.ค. 69, ม.ค. 70';
+  const hints: string[] = [];
+  let y = sy;
+  let m = sm;
+  for (let guard = 0; guard < 4 && (y < ey || (y === ey && m <= em)); guard++) {
+    const beFull = y + 543;
+    const beShort = String(beFull).slice(-2);
+    hints.push(`"${THAI_SHORT_MONTHS[m - 1]} ${beShort}"`, `"${THAI_FULL_MONTHS[m - 1]} ${beFull}"`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return hints.join(', ');
+}
+
 function extractJsonObject(rawText: string): any | null {
   const cleaned = rawText
     .replace(/^```(?:json)?\s*/i, '')
@@ -2265,33 +2295,50 @@ ${existingListText}
 
 ${jsonSchemaInstructions}`;
 
+      const thaiMonthHints = buildThaiWindowMonthHints(windowStart, windowEnd);
+
       const pass1Prompt = `You are a factual schedule researcher for Thai GMMTV actors Jimmy Jitaraphol, Sea Tawinan, JimmySea, and their mascot Avocean.
 Today in Bangkok (UTC+7) is ${todayBkk}.
-Search the web specifically for NEWLY ANNOUNCED fan meetings, concerts, international tours, ticket public sales, GMMTV events, TV shows, and official appearances in ${windowStart} through ${windowEnd} (plus newly announced 2027 fanmeetings/tours) for:
+Search the web specifically for NEWLY ANNOUNCED fan meetings, concerts, international tours, ticket public sales, GMMTV events, TV shows, countdowns, and official appearances in ${windowStart} through ${windowEnd} (plus newly announced upcoming tours/fanmeetings) for:
 ${targetArtistsText}
 ${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
 
-Try fresh search queries covering official GMMTV announcements, ticket sites (KKTIX, ThaiTicketMajor, Damai, Trip.com), event organizers (Wanxing, StarArena), and recent news/social announcements for JimmySea & Avocean.
+Try fresh search queries covering official GMMTV announcements, ticket sites (KKTIX, ThaiTicketMajor, Damai, Trip.com), event organizers (Wanxing, StarArena), mall countdowns, and recent news/social announcements for JimmySea & Avocean.
 
 ${sharedRules}`;
 
-      const pass2Prompt = `You are a Thai entertainment & brand-event schedule researcher for Jimmy Jitaraphol (จิมมี่ จิตรพล), Sea Tawinan (ซี ทวินันท์), JimmySea (จิมมี่ซี), and Avocean (อะโวเชี่ยน / @avocean_GMMTV).
+      const pass2Prompt = `You are a Thai entertainment & brand-event schedule researcher for Jimmy Jitaraphol (จิมมี่ จิตรพล), Sea Tawinan (ซี ทวินันท์), JimmySea (จิมมี่ซี), and Avocean (อะโวเชี่ยน / หลานเชี่ยน / @avocean_GMMTV).
 Today in Bangkok (UTC+7) is ${todayBkk}.
-Search the web in BOTH Thai and English specifically for NEWLY ANNOUNCED brand events, TikTok Live / Shopee Live / Lazada Live / Facebook Live sessions, mall appearances, pop-ups, top spender campaigns, and mascot collabs (including solo Avocean / Jimmy / Sea brand lives) in ${windowStart} through ${windowEnd} for:
+Search the web in BOTH Thai and English specifically for NEWLY ANNOUNCED brand events, TikTok Live / Shopee Live / Lazada Live / Facebook Live / Exclusive Live sessions, mall appearances, pop-ups, giveaway/Exclusive Seats campaigns (กติกา / ลุ้นสิทธิ์), and top spender campaigns in ${windowStart} through ${windowEnd} for:
 ${targetArtistsText}
 ${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
 
-Search using Thai & English schedule keywords like "ตารางงาน จิมมี่ซี", "ไลฟ์ AVOCEAN", "อะโวเชี่ยน ไลฟ์", "#AVOCEAN live", "#JimmySea event", "Jimmyyjp_ Sea_tawinan brand live", and recent Thai brand campaign announcements on X, Facebook, Instagram, and Thai news sites.
+Search using Thai & English schedule keywords combining Thai Buddhist Era month dates (${thaiMonthHints}) with terms like "ตารางงาน จิมมี่ซี", "จิมมี่ ซี กิจกรรม", "จิมมี่ซี ไลฟ์", "Jimmyyjp_ Sea_tawinan brand live", "กติกา Exclusive Live", and official Thai brand campaign/T&C pages (e.g., GrabFood, Lavojoy, MinorPlus, Mediheal, CeraVe, L'Oreal, mall press releases), X, Facebook, Instagram, and Thai news sites.
 
 ${sharedRules}`;
 
-      const settled = await Promise.allSettled([
+      const pass3AvoceanPrompt = `You are a specialist Thai & English schedule researcher focused specifically on **AVOCEAN** (อะโวเชี่ยน / หลานเชี่ยน / @avocean_GMMTV — JimmySea's official GMMTV Fandom Character mascot) and GMMTV mascot-squad brand campaigns!
+Today in Bangkok (UTC+7) is ${todayBkk}.
+CRITICAL CONTEXT: Avocean frequently appears in solo brand lives AND in **GMMTV Mascot Squad group campaigns** (especially **"HappyFamily"** / **"แก๊งมาสคอต"** alongside TOMAFOX, JUMMO, LUNAR, PERMPOON, POLCASAN, BABII, etc.) EVEN WHEN Jimmy and Sea are NOT mentioned by name in the campaign title or T&C page!
+Search the web in BOTH Thai and English for NEWLY ANNOUNCED Avocean & HappyFamily mascot events, Exclusive Lives, brand giveaway/registration campaigns (กติกา / ลุ้นสิทธิ์ Exclusive Seats), mall pop-ups, and countdown shows in ${windowStart} through ${windowEnd}.
+${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
+
+Run fresh Thai & English search queries using Thai Buddhist Era dates (${thaiMonthHints}) such as:
+- "HappyFamily" มาสคอต OR Exclusive OR กติกา ${thaiMonthHints}
+- "AVOCEAN" OR "อะโวเชี่ยน" OR "หลานเชี่ยน" (ไลฟ์ OR กิจกรรม OR กติกา OR Exclusive OR Pop-up OR Countdown) ${thaiMonthHints}
+- "TOMAFOX" "JUMMO" "AVOCEAN" OR "แก๊งมาสคอต" GMMTV ${thaiMonthHints}
+Check official Thai brand campaign & T&C pages (like grab.com, themalllifestore.com, siamparagon, iconsiam, brand blogs/press releases) as well as X, Facebook, Instagram, and Thai news — because brand campaign T&C pages are often indexed on Google before X posts!
+ONLY include a mascot-squad / HappyFamily event if AVOCEAN is actually part of that lineup, and set "members": ["avocean"] (unless Jimmy and/or Sea also appear).
+
+${sharedRules}`;
+
+      const searchTasks = [
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: pass1Prompt,
           config: {
             tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
           },
         }),
         ai.models.generateContent({
@@ -2299,10 +2346,25 @@ ${sharedRules}`;
           contents: pass2Prompt,
           config: {
             tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
           },
         }),
-      ]);
+      ];
+
+      if (safeFocus === 'all' || safeFocus === 'avocean') {
+        searchTasks.push(
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: pass3AvoceanPrompt,
+            config: {
+              tools: [{ googleSearch: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+            },
+          })
+        );
+      }
+
+      const settled = await Promise.allSettled(searchTasks);
 
       for (const s of settled) {
         if (s.status === 'fulfilled' && s.value) {
