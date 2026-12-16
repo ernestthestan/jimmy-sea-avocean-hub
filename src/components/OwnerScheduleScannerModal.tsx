@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   Radar,
@@ -25,9 +25,25 @@ import {
   Trophy,
   Eye,
   EyeOff,
-  Tv
+  Tv,
+  Film,
+  Users,
+  Truck,
+  HeartHandshake
 } from 'lucide-react';
 import type { ScheduleEvent } from '../App';
+import type { CareerProject, ProjectCategory, ProjectArtist, ProjectStatus } from '../types/projects';
+import type {
+  FanClub,
+  FoodSupportProject,
+  ClubCategory,
+  FanClubEventCategory,
+  SocialPlatform,
+  SupportType,
+  ProjectStatus as FoodStatus
+} from '../types/fanhub';
+
+export type ScannerTargetSection = 'schedules' | 'projects' | 'fanclubs' | 'food_support';
 
 export interface ScannedSubPeriod {
   startDate?: string;
@@ -79,6 +95,111 @@ export interface ScannedScheduleCandidate {
   matchedExistingTitle?: string;
 }
 
+export interface ScannedProjectCandidate {
+  id: string;
+  title: string;
+  englishTitle?: string;
+  thaiTitle?: string;
+  category: ProjectCategory;
+  artist: ProjectArtist;
+  status: ProjectStatus;
+  year?: string;
+  releaseDate?: string;
+  role?: string;
+  jimmyRole?: string;
+  seaRole?: string;
+  director?: string;
+  episodeCount?: string;
+  platform?: string;
+  description?: string;
+  posterUrls?: string[];
+  primaryLink?: string;
+  watchLinks?: Array<{ label: string; platform?: string; url: string }>;
+  twitterUrl?: string;
+  instagramUrl?: string;
+  officialWebsiteUrl?: string;
+  tags?: string[];
+  sourceName?: string;
+  confidence: 'high' | 'medium';
+  isPossibleDuplicate?: boolean;
+  matchedExistingTitle?: string;
+}
+
+export interface ScannedFanClubCandidate {
+  id: string;
+  entryType: 'club' | 'club_event';
+  sourceName?: string;
+  sourceLink?: string;
+  posterUrls?: string[];
+  confidence: 'high' | 'medium';
+  isPossibleDuplicate?: boolean;
+  matchedExistingTitle?: string;
+  club: {
+    name: string;
+    handle?: string;
+    actor: ClubCategory;
+    countryCode: string;
+    countryName: string;
+    city?: string;
+    flagEmoji: string;
+    description?: string;
+    socials: Array<{ platform: SocialPlatform; label?: string; url: string }>;
+    hashtags?: string;
+    tags?: string[];
+  };
+  clubEvent?: {
+    clubName: string;
+    clubHandle?: string;
+    matchedClubId?: string;
+    title: string;
+    category: FanClubEventCategory;
+    date: string;
+    endDate?: string;
+    time?: string;
+    location?: string;
+    locationUrl?: string;
+    description?: string;
+    link?: string;
+    donationUrl?: string;
+    hasFundraisingGoal?: boolean;
+    targetAmount?: number;
+    currentAmount?: number;
+    currency?: string;
+  };
+}
+
+export interface ScannedFoodSupportCandidate {
+  id: string;
+  title: string;
+  actor: ClubCategory;
+  supportType: SupportType;
+  customSupportType?: string;
+  status: FoodStatus;
+  eventName?: string;
+  eventDate?: string;
+  deadline?: string;
+  location?: string;
+  countryCode?: string;
+  countryName?: string;
+  flagEmoji?: string;
+  organizerName: string;
+  organizerContactUrl?: string;
+  description?: string;
+  targetAmount: number;
+  currentAmount: number;
+  currency: string;
+  donationUrl?: string;
+  announcementUrl?: string;
+  proofPhotos?: string[];
+  deliveryNotes?: string;
+  hashtags?: string;
+  tags?: string[];
+  sourceName?: string;
+  confidence: 'high' | 'medium';
+  isPossibleDuplicate?: boolean;
+  matchedExistingTitle?: string;
+}
+
 export interface GroundingSourceItem {
   title: string;
   uri: string;
@@ -89,15 +210,119 @@ interface OwnerScheduleScannerModalProps {
   onClose: () => void;
   ownerEmail: string;
   ownerPassword?: string;
+  initialSection?: ScannerTargetSection;
   currentMonthDate: Date;
   existingEvents: ScheduleEvent[];
+  existingProjects?: CareerProject[];
+  existingFanClubs?: FanClub[];
+  existingFoodProjects?: FoodSupportProject[];
   onApproveCandidate: (candidate: ScannedScheduleCandidate) => Promise<boolean>;
   onEditCandidate: (candidate: ScannedScheduleCandidate) => void;
+  onApproveProject?: (candidate: ScannedProjectCandidate) => Promise<boolean>;
+  onApproveFanClub?: (candidate: ScannedFanClubCandidate, targetClubId?: string) => Promise<boolean>;
+  onApproveFoodSupport?: (candidate: ScannedFoodSupportCandidate) => Promise<boolean>;
 }
 
 type FocusMemberOption = 'all' | 'jimmy' | 'sea' | 'avocean';
 type WindowModeOption = 'upcoming_60' | 'selected_month';
 type ScanModeTab = 'web_scan' | 'direct_links';
+
+const SECTION_META: Record<
+  ScannerTargetSection,
+  {
+    label: string;
+    shortLabel: string;
+    modalTitle: string;
+    subtitle: string;
+    webBtnLabel: string;
+    linkBtnLabel: string;
+    keywordPlaceholder: string;
+    linksPlaceholder: string;
+    emptyReadyTitleWeb: string;
+    emptyReadyDescWeb: string;
+    emptyReadyDescLinks: string;
+    itemNounSingular: string;
+    itemNounPlural: string;
+    existingLabel: string;
+  }
+> = {
+  schedules: {
+    label: 'Schedules',
+    shortLabel: 'Schedules',
+    modalTitle: 'Check for New Schedules',
+    subtitle: 'Auto-scan public web announcements or paste X/IG/FB links to extract threads, all photos & dates.',
+    webBtnLabel: 'Scan for New Schedules',
+    linkBtnLabel: 'Extract Schedule',
+    keywordPlaceholder: 'Optional keyword (e.g., Hong Kong, Lavojoy, fan meeting, TikTok live...)',
+    linksPlaceholder:
+      'Paste one or multiple post links (one per line):\nhttps://x.com/StarArena_/status/...\nhttps://www.instagram.com/p/...',
+    emptyReadyTitleWeb: 'Ready to scan for new schedules not yet on your calendar',
+    emptyReadyDescWeb:
+      'Runs English & Thai searches across GMMTV schedules, international fan meetings, and brand livestreams — and hides events already on your calendar.',
+    emptyReadyDescLinks:
+      'Paste multiple event posts at once or a thread of replies. We pull the full Thai/English details, every attached poster photo, and registration/sale/winner dates.',
+    itemNounSingular: 'schedule',
+    itemNounPlural: 'schedules',
+    existingLabel: 'Already on Calendar',
+  },
+  projects: {
+    label: 'Projects',
+    shortLabel: 'Projects',
+    modalTitle: 'Check for New Projects',
+    subtitle: 'Auto-scan or paste X/IG/YouTube links to add new series, movies, MVs, guestings & brand endorsements.',
+    webBtnLabel: 'Scan for New Projects',
+    linkBtnLabel: 'Extract Project',
+    keywordPlaceholder: 'Optional keyword (e.g., My Magic Prophecy, OST, presenter, variety show...)',
+    linksPlaceholder:
+      'Paste X/Twitter, Instagram, YouTube, or announcement links (one per line):\nhttps://www.youtube.com/watch?v=...\nhttps://x.com/GMMTV/status/...',
+    emptyReadyTitleWeb: 'Ready to scan for new series, music videos, guestings & brand deals',
+    emptyReadyDescWeb:
+      'Searches English & Thai announcements for new dramas, movies, OSTs, variety appearances, and brand partnerships not yet in your Projects Hub.',
+    emptyReadyDescLinks:
+      'Paste a YouTube MV/trailer link, X/Twitter announcement, or Instagram brand reveal to pull the title, roles, links, original-language details, and photos.',
+    itemNounSingular: 'project',
+    itemNounPlural: 'projects',
+    existingLabel: 'Already in Projects Hub',
+  },
+  fanclubs: {
+    label: 'Fan Clubs',
+    shortLabel: 'Fan Clubs',
+    modalTitle: 'Check for New Fan Clubs & Events',
+    subtitle: 'Auto-scan or paste fanbase X/IG/FB posts to add Fan Clubs or attach cup sleeves, birthday cafes & watch parties.',
+    webBtnLabel: 'Scan Fan Clubs & Events',
+    linkBtnLabel: 'Extract Fan Club / Event',
+    keywordPlaceholder: 'Optional keyword (e.g., Philippines, cup sleeve, birthday cafe, watch party...)',
+    linksPlaceholder:
+      'Paste a fanbase profile/intro post OR a cup sleeve / birthday cafe / fan project post:\nhttps://x.com/JimmySea_OFC/status/...\nhttps://www.instagram.com/p/...',
+    emptyReadyTitleWeb: 'Ready to scan for fan clubs & fan-organized events',
+    emptyReadyDescWeb:
+      'Discovers international fanbases as well as cup sleeve cafes, birthday projects, watch parties, and gatherings — automatically matching existing Fan Clubs.',
+    emptyReadyDescLinks:
+      'Paste a fanbase announcement or cup sleeve / birthday cafe tweet. We detect whether it is a Fan Club profile or a Fan Club Event and pull all posters & venue maps.',
+    itemNounSingular: 'fan club item',
+    itemNounPlural: 'fan club items',
+    existingLabel: 'Already in Fan Directory',
+  },
+  food_support: {
+    label: 'Food Support',
+    shortLabel: 'Food Support',
+    modalTitle: 'Check for New Food Support',
+    subtitle: 'Auto-scan or paste X/IG/FB posts to add food trucks, coffee carts, snack boxes, cakes, gifts & LED projects.',
+    webBtnLabel: 'Scan Food Support Projects',
+    linkBtnLabel: 'Extract Food Support',
+    keywordPlaceholder: 'Optional keyword (e.g., coffee truck, filming support, birthday LED, flower stand...)',
+    linksPlaceholder:
+      'Paste X/Twitter, Instagram, or Facebook food support / gifting announcement links:\nhttps://x.com/.../status/...\nhttps://www.instagram.com/p/...',
+    emptyReadyTitleWeb: 'Ready to scan for new food support & gifting projects',
+    emptyReadyDescWeb:
+      'Searches Thai & English fanbases for food trucks, coffee carts, snack boxes, flower stands, custom cakes, and LED billboard projects.',
+    emptyReadyDescLinks:
+      'Paste a food support or gifting thread to extract the organizer, fundraising goal, donation link, deadline, full original-language announcement, and all photos.',
+    itemNounSingular: 'food support project',
+    itemNounPlural: 'food support projects',
+    existingLabel: 'Already in Food Support',
+  },
+};
 
 const MEMBER_LABELS: Record<string, { label: string; badgeClass: string }> = {
   jimmy: {
@@ -115,6 +340,63 @@ const MEMBER_LABELS: Record<string, { label: string; badgeClass: string }> = {
     badgeClass:
       'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800',
   },
+  jimmysea: {
+    label: '🥑🌊 JimmySea',
+    badgeClass:
+      'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800',
+  },
+  duo: {
+    label: '🥑🌊 JimmySea',
+    badgeClass:
+      'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800',
+  },
+  everyone: {
+    label: '🌟 Everyone',
+    badgeClass:
+      'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
+  },
+  jimmy_avocean: {
+    label: '🥑💚 Jimmy & Avocean',
+    badgeClass:
+      'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+  },
+  sea_avocean: {
+    label: '🌊💚 Sea & Avocean',
+    badgeClass:
+      'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+  },
+};
+
+const PROJECT_CATEGORY_LABELS: Record<ProjectCategory, string> = {
+  shows: '📺 Shows & Series',
+  guest_appearances: '🎤 Guest Appearance',
+  movies: '🎬 Movie / Film',
+  music_videos: '🎵 Music Video / OST',
+  owned_brands: '👑 Owned Brand',
+  partner_brands: '🤝 Partner Brand',
+};
+
+const FANCLUB_EVENT_CATEGORY_LABELS: Record<FanClubEventCategory, string> = {
+  cup_sleeve: '☕ Cup Sleeve',
+  donation_drive: '💝 Donation Drive',
+  watch_party: '📺 Watch Party',
+  gathering: '🎉 Fan Gathering',
+  concert_support: '🎤 Concert Support',
+  charity: '🤝 Charity',
+  exhibit: '🖼️ Exhibit / Gallery',
+  birthday: '🎂 Birthday Project',
+  other: '✨ Fan Event',
+};
+
+const SUPPORT_TYPE_LABELS: Record<SupportType, string> = {
+  food_truck: '🚚 Food Truck',
+  coffee_cart: '☕ Coffee Cart',
+  snack_boxes: '🍱 Snack Boxes',
+  flower_stand: '💐 Flower Stand',
+  custom_cake: '🎂 Custom Cake',
+  gifting: '🎁 Gifting',
+  led_billboard: '📺 LED Billboard',
+  other: '✨ Support Project',
 };
 
 function formatDisplayDate(dateStr: string): string {
@@ -157,14 +439,23 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
   onClose,
   ownerEmail,
   ownerPassword,
+  initialSection = 'schedules',
   currentMonthDate,
   existingEvents,
+  existingProjects = [],
+  existingFanClubs = [],
+  existingFoodProjects = [],
   onApproveCandidate,
   onEditCandidate,
+  onApproveProject,
+  onApproveFanClub,
+  onApproveFoodSupport,
 }) => {
+  const [activeSection, setActiveSection] = useState<ScannerTargetSection>(initialSection);
   const [scanMode, setScanMode] = useState<ScanModeTab>('web_scan');
   const [focusMember, setFocusMember] = useState<FocusMemberOption>('all');
   const [windowMode, setWindowMode] = useState<WindowModeOption>('upcoming_60');
+  const [projectCategoryFocus, setProjectCategoryFocus] = useState<'all' | ProjectCategory>('all');
   const [customTopic, setCustomTopic] = useState('');
   const [sourceLinksInput, setSourceLinksInput] = useState('');
   const [isScanning, setIsScanning] = useState(false);
@@ -173,7 +464,14 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
   const [scanNote, setScanNote] = useState('');
   const [windowLabel, setWindowLabel] = useState('');
   const [scannedAt, setScannedAt] = useState('');
-  const [candidates, setCandidates] = useState<ScannedScheduleCandidate[]>([]);
+
+  // Section-specific result arrays
+  const [scheduleCandidates, setScheduleCandidates] = useState<ScannedScheduleCandidate[]>([]);
+  const [projectCandidates, setProjectCandidates] = useState<ScannedProjectCandidate[]>([]);
+  const [fanClubCandidates, setFanClubCandidates] = useState<ScannedFanClubCandidate[]>([]);
+  const [foodCandidates, setFoodCandidates] = useState<ScannedFoodSupportCandidate[]>([]);
+  const [selectedClubForEvent, setSelectedClubForEvent] = useState<Record<string, string>>({});
+
   const [groundingSources, setGroundingSources] = useState<GroundingSourceItem[]>([]);
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({});
   const [approvingId, setApprovingId] = useState<string | null>(null);
@@ -184,6 +482,45 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [photoAddOpenForId, setPhotoAddOpenForId] = useState<string | null>(null);
   const [photoAddInput, setPhotoAddInput] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveSection(initialSection);
+      setScanError('');
+      setHasScanned(false);
+      setScheduleCandidates([]);
+      setProjectCandidates([]);
+      setFanClubCandidates([]);
+      setFoodCandidates([]);
+      setGroundingSources([]);
+      setAddedIds({});
+      setDismissedIds({});
+      setShowDuplicates(false);
+      setPhotoAddOpenForId(null);
+      setPhotoAddInput('');
+    }
+  }, [isOpen, initialSection]);
+
+  const handleSwitchSection = (next: ScannerTargetSection) => {
+    if (next === activeSection || isScanning) return;
+    setActiveSection(next);
+    setScanError('');
+    setHasScanned(false);
+    setScanNote('');
+    setWindowLabel('');
+    setScheduleCandidates([]);
+    setProjectCandidates([]);
+    setFanClubCandidates([]);
+    setFoodCandidates([]);
+    setGroundingSources([]);
+    setAddedIds({});
+    setDismissedIds({});
+    setShowDuplicates(false);
+    setPhotoAddOpenForId(null);
+    setPhotoAddInput('');
+  };
+
+  const sectionMeta = SECTION_META[activeSection];
 
   const targetMonthKey = useMemo(() => {
     const y = currentMonthDate.getFullYear();
@@ -203,29 +540,37 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
     [sourceLinksInput]
   );
 
-  const activeCandidates = useMemo(
-    () => candidates.filter((c) => !dismissedIds[c.id]),
-    [candidates, dismissedIds]
+  // Active items across whichever section is currently displayed
+  const currentListBase = useMemo(() => {
+    if (activeSection === 'schedules') return scheduleCandidates;
+    if (activeSection === 'projects') return projectCandidates;
+    if (activeSection === 'fanclubs') return fanClubCandidates;
+    return foodCandidates;
+  }, [activeSection, scheduleCandidates, projectCandidates, fanClubCandidates, foodCandidates]);
+
+  const activeItems = useMemo(
+    () => currentListBase.filter((c) => !dismissedIds[c.id]),
+    [currentListBase, dismissedIds]
   );
 
-  const newCandidates = useMemo(
-    () => activeCandidates.filter((c) => !c.isPossibleDuplicate),
-    [activeCandidates]
+  const newItems = useMemo(
+    () => activeItems.filter((c) => !c.isPossibleDuplicate),
+    [activeItems]
   );
 
-  const duplicateCandidates = useMemo(
-    () => activeCandidates.filter((c) => Boolean(c.isPossibleDuplicate)),
-    [activeCandidates]
+  const duplicateItems = useMemo(
+    () => activeItems.filter((c) => Boolean(c.isPossibleDuplicate)),
+    [activeItems]
   );
 
-  const displayedCandidates = useMemo(
-    () => (showDuplicates ? activeCandidates : newCandidates),
-    [showDuplicates, activeCandidates, newCandidates]
-  );
+  const displayedIdsSet = useMemo(() => {
+    const list = showDuplicates ? activeItems : newItems;
+    return new Set(list.map((c) => c.id));
+  }, [showDuplicates, activeItems, newItems]);
 
-  const pendingNewCandidates = useMemo(
-    () => newCandidates.filter((c) => !addedIds[c.id]),
-    [newCandidates, addedIds]
+  const pendingNewItems = useMemo(
+    () => newItems.filter((c) => !addedIds[c.id]),
+    [newItems, addedIds]
   );
 
   if (!isOpen) return null;
@@ -237,7 +582,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
     }
 
     if (scanMode === 'direct_links' && parsedSourceUrls.length === 0) {
-      setScanError('Paste at least one X/Twitter, Instagram, Facebook, or announcement URL first.');
+      setScanError('Paste at least one X/Twitter, Instagram, Facebook, YouTube, or announcement URL first.');
       return;
     }
 
@@ -245,22 +590,73 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
     setScanError('');
 
     try {
-      // Send up to 160 existing events (prioritizing recent & upcoming events first) for thorough duplicate exclusion
-      const todayIso = new Date().toISOString().slice(0, 10);
-      const relevantExisting = existingEvents
-        .filter((ev) => Boolean(ev?.date && ev?.title))
-        .sort((a, b) => {
-          const aFuture = (a.date || '') >= todayIso ? 1 : 0;
-          const bFuture = (b.date || '') >= todayIso ? 1 : 0;
-          if (aFuture !== bFuture) return bFuture - aFuture;
-          return (b.date || '').localeCompare(a.date || '');
-        })
-        .slice(0, 160)
-        .map((ev) => ({
-          title: ev.title,
-          date: ev.date,
-          ...(ev.link ? { link: ev.link } : {}),
+      const payload: Record<string, unknown> = {
+        ownerEmail,
+        ownerPassword,
+        targetSection: activeSection,
+        focusMember,
+        windowMode,
+        targetMonth: targetMonthKey,
+        projectCategoryFocus,
+        customTopic: customTopic.trim(),
+        sourceUrls: scanMode === 'direct_links' ? parsedSourceUrls : [],
+      };
+
+      if (activeSection === 'schedules') {
+        const todayIso = new Date().toISOString().slice(0, 10);
+        payload.existingEvents = existingEvents
+          .filter((ev) => Boolean(ev?.date && ev?.title))
+          .sort((a, b) => {
+            const aFuture = (a.date || '') >= todayIso ? 1 : 0;
+            const bFuture = (b.date || '') >= todayIso ? 1 : 0;
+            if (aFuture !== bFuture) return bFuture - aFuture;
+            return (b.date || '').localeCompare(a.date || '');
+          })
+          .slice(0, 160)
+          .map((ev) => ({
+            title: ev.title,
+            date: ev.date,
+            ...(ev.link ? { link: ev.link } : {}),
+          }));
+      } else if (activeSection === 'projects') {
+        payload.existingItems = existingProjects.slice(0, 160).map((p) => ({
+          id: p.id,
+          title: p.title,
+          subtitle: `${p.category}${p.year ? ` • ${p.year}` : ''}`,
+          ...(p.primaryLink ? { link: p.primaryLink } : {}),
         }));
+      } else if (activeSection === 'fanclubs') {
+        const items: Array<{ id?: string; title: string; subtitle?: string; link?: string }> = [];
+        for (const c of existingFanClubs.slice(0, 100)) {
+          items.push({
+            id: c.id,
+            title: c.name,
+            subtitle: c.countryName || c.handle || '',
+            ...(c.socials?.[0]?.url ? { link: c.socials[0].url } : {}),
+          });
+          for (const ev of (c.events || []).slice(0, 12)) {
+            items.push({
+              id: ev.id,
+              title: ev.title,
+              subtitle: `${c.name} • ${ev.date}`,
+              ...(ev.link ? { link: ev.link } : {}),
+            });
+          }
+        }
+        payload.existingItems = items.slice(0, 160);
+        payload.existingFanClubs = existingFanClubs.slice(0, 120).map((c) => ({
+          id: c.id,
+          name: c.name,
+          ...(c.handle ? { handle: c.handle } : {}),
+        }));
+      } else if (activeSection === 'food_support') {
+        payload.existingItems = existingFoodProjects.slice(0, 160).map((p) => ({
+          id: p.id,
+          title: p.title,
+          subtitle: `${p.organizerName}${p.eventDate ? ` • ${p.eventDate}` : ''}`,
+          ...(p.announcementUrl ? { link: p.announcementUrl } : {}),
+        }));
+      }
 
       const response = await fetch('/api/owner/scan-schedules', {
         method: 'POST',
@@ -268,16 +664,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          ownerEmail,
-          ownerPassword,
-          focusMember,
-          windowMode,
-          targetMonth: targetMonthKey,
-          customTopic: customTopic.trim(),
-          sourceUrls: scanMode === 'direct_links' ? parsedSourceUrls : [],
-          existingEvents: relevantExisting,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = await response.json().catch(() => ({}));
@@ -288,7 +675,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
               ? 'This live site is currently serving static files only (HTTP 405). Redeploy with the updated Cloudflare Worker (and GEMINI_API_KEY secret) or run the scan from your AI Studio app URL.'
               : response.status === 504 || response.status === 502
                 ? 'The scan timed out while fetching the link. Please try again.'
-                : `Could not complete schedule scan (HTTP ${response.status}). Please try again.`)
+                : `Could not complete scan (HTTP ${response.status}). Please try again.`)
         );
         return;
       }
@@ -297,7 +684,6 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       setScanNote(typeof data.scanNote === 'string' ? data.scanNote : '');
       setWindowLabel(typeof data.windowLabel === 'string' ? data.windowLabel : '');
       setScannedAt(typeof data.scannedAt === 'string' ? data.scannedAt : new Date().toISOString());
-      setCandidates(Array.isArray(data.events) ? data.events : []);
       setGroundingSources(Array.isArray(data.groundingSources) ? data.groundingSources : []);
       setAddedIds({});
       setDismissedIds({});
@@ -305,75 +691,192 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       setFailedImages({});
       setPhotoAddOpenForId(null);
       setPhotoAddInput('');
+
+      if (activeSection === 'schedules') {
+        setScheduleCandidates(Array.isArray(data.events) ? data.events : []);
+      } else if (activeSection === 'projects') {
+        setProjectCandidates(Array.isArray(data.projects) ? data.projects : []);
+      } else if (activeSection === 'fanclubs') {
+        const clubsList: ScannedFanClubCandidate[] = Array.isArray(data.fanClubs) ? data.fanClubs : [];
+        setFanClubCandidates(clubsList);
+        const defaults: Record<string, string> = {};
+        for (const item of clubsList) {
+          if (item.entryType === 'club_event') {
+            defaults[item.id] = item.clubEvent?.matchedClubId || '__create_new__';
+          }
+        }
+        setSelectedClubForEvent(defaults);
+      } else {
+        setFoodCandidates(Array.isArray(data.foodProjects) ? data.foodProjects : []);
+      }
     } catch (err: any) {
-      setScanError(err?.message || 'Network error while checking for new schedules.');
+      setScanError(err?.message || 'Network error while checking for new updates.');
     } finally {
       setIsScanning(false);
     }
   };
 
-  const handleRemoveCandidatePhoto = (candidateId: string, photoUrlToRemove: string) => {
-    setCandidates((prev) =>
-      prev.map((c) =>
-        c.id === candidateId
-          ? {
-              ...c,
-              posterUrls: (c.posterUrls || []).filter((u) => u !== photoUrlToRemove),
-            }
-          : c
-      )
-    );
+  // Photo add/remove helpers across all 4 candidate types
+  const handleRemovePhoto = (candidateId: string, photoUrlToRemove: string) => {
+    if (activeSection === 'schedules') {
+      setScheduleCandidates((prev) =>
+        prev.map((c) =>
+          c.id === candidateId ? { ...c, posterUrls: (c.posterUrls || []).filter((u) => u !== photoUrlToRemove) } : c
+        )
+      );
+    } else if (activeSection === 'projects') {
+      setProjectCandidates((prev) =>
+        prev.map((c) =>
+          c.id === candidateId ? { ...c, posterUrls: (c.posterUrls || []).filter((u) => u !== photoUrlToRemove) } : c
+        )
+      );
+    } else if (activeSection === 'fanclubs') {
+      setFanClubCandidates((prev) =>
+        prev.map((c) =>
+          c.id === candidateId ? { ...c, posterUrls: (c.posterUrls || []).filter((u) => u !== photoUrlToRemove) } : c
+        )
+      );
+    } else {
+      setFoodCandidates((prev) =>
+        prev.map((c) =>
+          c.id === candidateId ? { ...c, proofPhotos: (c.proofPhotos || []).filter((u) => u !== photoUrlToRemove) } : c
+        )
+      );
+    }
   };
 
-  const handleAddCandidatePhoto = (candidateId: string) => {
+  const handleAddPhoto = (candidateId: string) => {
     const newUrls = parseUrlsFromText(photoAddInput);
     if (newUrls.length === 0) return;
-    setCandidates((prev) =>
-      prev.map((c) => {
-        if (c.id !== candidateId) return c;
-        const current = c.posterUrls || [];
-        const merged = [...current];
-        for (const u of newUrls) {
-          if (!merged.includes(u) && merged.length < 12) merged.push(u);
-        }
-        return { ...c, posterUrls: merged };
-      })
-    );
+    const mergeUrls = (current: string[] = []) => {
+      const merged = [...current];
+      for (const u of newUrls) {
+        if (!merged.includes(u) && merged.length < 12) merged.push(u);
+      }
+      return merged;
+    };
+
+    if (activeSection === 'schedules') {
+      setScheduleCandidates((prev) =>
+        prev.map((c) => (c.id === candidateId ? { ...c, posterUrls: mergeUrls(c.posterUrls) } : c))
+      );
+    } else if (activeSection === 'projects') {
+      setProjectCandidates((prev) =>
+        prev.map((c) => (c.id === candidateId ? { ...c, posterUrls: mergeUrls(c.posterUrls) } : c))
+      );
+    } else if (activeSection === 'fanclubs') {
+      setFanClubCandidates((prev) =>
+        prev.map((c) => (c.id === candidateId ? { ...c, posterUrls: mergeUrls(c.posterUrls) } : c))
+      );
+    } else {
+      setFoodCandidates((prev) =>
+        prev.map((c) => (c.id === candidateId ? { ...c, proofPhotos: mergeUrls(c.proofPhotos) } : c))
+      );
+    }
     setPhotoAddInput('');
     setPhotoAddOpenForId(null);
   };
 
-  const getCleanCandidate = (candidate: ScannedScheduleCandidate): ScannedScheduleCandidate => {
-    const workingPosters = (candidate.posterUrls || []).filter(
-      (u) => isSafeHttpUrl(u) && !failedImages[u]
-    );
-    return {
-      ...candidate,
-      posterUrls: workingPosters,
-    };
-  };
+  const cleanPhotoList = (urls?: string[]) =>
+    (urls || []).filter((u) => isSafeHttpUrl(u) && !failedImages[u]);
 
-  const handleApproveSingle = async (candidate: ScannedScheduleCandidate) => {
+  const handleApproveSchedule = async (candidate: ScannedScheduleCandidate) => {
     if (addedIds[candidate.id] || approvingId) return;
     setApprovingId(candidate.id);
     try {
-      const ok = await onApproveCandidate(getCleanCandidate(candidate));
-      if (ok) {
-        setAddedIds((prev) => ({ ...prev, [candidate.id]: true }));
-      }
+      const ok = await onApproveCandidate({
+        ...candidate,
+        posterUrls: cleanPhotoList(candidate.posterUrls),
+      });
+      if (ok) setAddedIds((prev) => ({ ...prev, [candidate.id]: true }));
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleApproveProjectItem = async (candidate: ScannedProjectCandidate) => {
+    if (!onApproveProject || addedIds[candidate.id] || approvingId) return;
+    setApprovingId(candidate.id);
+    try {
+      const ok = await onApproveProject({
+        ...candidate,
+        posterUrls: cleanPhotoList(candidate.posterUrls),
+      });
+      if (ok) setAddedIds((prev) => ({ ...prev, [candidate.id]: true }));
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleApproveFanClubItem = async (candidate: ScannedFanClubCandidate) => {
+    if (!onApproveFanClub || addedIds[candidate.id] || approvingId) return;
+    setApprovingId(candidate.id);
+    try {
+      const chosenClubId =
+        candidate.entryType === 'club_event'
+          ? selectedClubForEvent[candidate.id] || candidate.clubEvent?.matchedClubId || '__create_new__'
+          : undefined;
+      const ok = await onApproveFanClub(
+        {
+          ...candidate,
+          posterUrls: cleanPhotoList(candidate.posterUrls),
+        },
+        chosenClubId === '__create_new__' ? undefined : chosenClubId
+      );
+      if (ok) setAddedIds((prev) => ({ ...prev, [candidate.id]: true }));
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleApproveFoodItem = async (candidate: ScannedFoodSupportCandidate) => {
+    if (!onApproveFoodSupport || addedIds[candidate.id] || approvingId) return;
+    setApprovingId(candidate.id);
+    try {
+      const ok = await onApproveFoodSupport({
+        ...candidate,
+        proofPhotos: cleanPhotoList(candidate.proofPhotos),
+      });
+      if (ok) setAddedIds((prev) => ({ ...prev, [candidate.id]: true }));
     } finally {
       setApprovingId(null);
     }
   };
 
   const handleApproveAllNew = async () => {
-    if (pendingNewCandidates.length === 0 || isApprovingAll) return;
+    if (pendingNewItems.length === 0 || isApprovingAll) return;
     setIsApprovingAll(true);
     try {
-      for (const candidate of pendingNewCandidates) {
-        const ok = await onApproveCandidate(getCleanCandidate(candidate));
-        if (ok) {
-          setAddedIds((prev) => ({ ...prev, [candidate.id]: true }));
+      if (activeSection === 'schedules') {
+        for (const item of scheduleCandidates) {
+          if (dismissedIds[item.id] || item.isPossibleDuplicate || addedIds[item.id]) continue;
+          const ok = await onApproveCandidate({ ...item, posterUrls: cleanPhotoList(item.posterUrls) });
+          if (ok) setAddedIds((prev) => ({ ...prev, [item.id]: true }));
+        }
+      } else if (activeSection === 'projects' && onApproveProject) {
+        for (const item of projectCandidates) {
+          if (dismissedIds[item.id] || item.isPossibleDuplicate || addedIds[item.id]) continue;
+          const ok = await onApproveProject({ ...item, posterUrls: cleanPhotoList(item.posterUrls) });
+          if (ok) setAddedIds((prev) => ({ ...prev, [item.id]: true }));
+        }
+      } else if (activeSection === 'fanclubs' && onApproveFanClub) {
+        for (const item of fanClubCandidates) {
+          if (dismissedIds[item.id] || item.isPossibleDuplicate || addedIds[item.id]) continue;
+          const chosen =
+            item.entryType === 'club_event'
+              ? selectedClubForEvent[item.id] || item.clubEvent?.matchedClubId || '__create_new__'
+              : undefined;
+          const ok = await onApproveFanClub(
+            { ...item, posterUrls: cleanPhotoList(item.posterUrls) },
+            chosen === '__create_new__' ? undefined : chosen
+          );
+          if (ok) setAddedIds((prev) => ({ ...prev, [item.id]: true }));
+        }
+      } else if (activeSection === 'food_support' && onApproveFoodSupport) {
+        for (const item of foodCandidates) {
+          if (dismissedIds[item.id] || item.isPossibleDuplicate || addedIds[item.id]) continue;
+          const ok = await onApproveFoodSupport({ ...item, proofPhotos: cleanPhotoList(item.proofPhotos) });
+          if (ok) setAddedIds((prev) => ({ ...prev, [item.id]: true }));
         }
       }
     } finally {
@@ -383,6 +886,100 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
 
   const handleDismiss = (id: string) => {
     setDismissedIds((prev) => ({ ...prev, [id]: true }));
+  };
+
+  const renderPhotoGallery = (candidateId: string, title: string, rawUrls: string[] | undefined, isAdded: boolean) => {
+    const activePhotos = cleanPhotoList(rawUrls);
+    return (
+      <div className="space-y-1.5">
+        {activePhotos.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {activePhotos.map((photoUrl, pIdx) => (
+              <div
+                key={photoUrl}
+                className="relative group w-20 h-24 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => setPreviewPhotoUrl(photoUrl)}
+                  className="w-full h-full block cursor-pointer"
+                  title={`Preview photo ${pIdx + 1}`}
+                >
+                  <img
+                    src={photoUrl}
+                    alt={`${title} photo ${pIdx + 1}`}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    onError={() => setFailedImages((prev) => ({ ...prev, [photoUrl]: true }))}
+                    className="w-full h-full object-contain bg-slate-100 dark:bg-slate-900"
+                  />
+                </button>
+                {!isAdded && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemovePhoto(candidateId, photoUrl)}
+                    className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 hover:bg-rose-600 text-white flex items-center justify-center opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
+                    title="Remove this photo"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+                <span className="absolute bottom-0.5 left-1 text-[9px] font-bold px-1 rounded bg-slate-900/70 text-white">
+                  {pIdx + 1}/{activePhotos.length}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!isAdded && (
+          <div>
+            {photoAddOpenForId === candidateId ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={photoAddInput}
+                  onChange={(e) => setPhotoAddInput(e.target.value)}
+                  placeholder="Paste 1 or more https:// photo URLs from IG/FB/X..."
+                  className="flex-1 px-2.5 py-1 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleAddPhoto(candidateId)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhotoAddOpenForId(null);
+                    setPhotoAddInput('');
+                  }}
+                  className="px-2 py-1 rounded-lg text-[11px] text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setPhotoAddOpenForId(candidateId);
+                  setPhotoAddInput('');
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>
+                  {activePhotos.length > 0 ? 'Add another photo URL' : 'Attach photo URL(s) from post/carousel'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -397,7 +994,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-extrabold text-[#1A3668] dark:text-white tracking-tight">
-                  Check for New Schedules
+                  {sectionMeta.modalTitle}
                 </h2>
                 <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
                   <Crown className="w-3 h-3" />
@@ -405,7 +1002,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 </span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                Auto-scan public web announcements or paste newly posted X/IG/FB links to extract threads, all photos &amp; dates instantly.
+                {sectionMeta.subtitle}
               </p>
             </div>
           </div>
@@ -413,14 +1010,48 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-            aria-label="Close schedule scanner"
+            aria-label="Close scanner"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
+        {/* Target Hub Section Switcher */}
+        <div className="px-5 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto">
+          <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500 mr-1 shrink-0">
+            Add to:
+          </span>
+          {(
+            [
+              { id: 'schedules', label: 'Schedules', icon: Calendar },
+              { id: 'projects', label: 'Projects', icon: Film },
+              { id: 'fanclubs', label: 'Fan Clubs', icon: Users },
+              { id: 'food_support', label: 'Food Support', icon: Truck },
+            ] as Array<{ id: ScannerTargetSection; label: string; icon: React.ComponentType<{ className?: string }> }>
+          ).map((sec) => {
+            const Icon = sec.icon;
+            const active = activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleSwitchSection(sec.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer shrink-0 ${
+                  active
+                    ? 'bg-[#1A3668] dark:bg-emerald-600 text-white border-transparent shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{sec.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
         {/* Mode Tabs */}
-        <div className="px-5 pt-3 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2">
+        <div className="px-5 pt-2.5 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -449,7 +1080,11 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
             }`}
           >
             <Link2 className="w-3.5 h-3.5" />
-            <span>Paste X / IG / FB Post Links</span>
+            <span>
+              {activeSection === 'projects'
+                ? 'Paste X / IG / YT / FB Links'
+                : 'Paste X / IG / FB Post Links'}
+            </span>
             {parsedSourceUrls.length > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-sky-600 text-white text-[10px]">
                 {parsedSourceUrls.length}
@@ -462,7 +1097,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
         <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 space-y-3">
           {scanMode === 'web_scan' ? (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className={`grid grid-cols-1 ${activeSection === 'schedules' || activeSection === 'projects' ? 'sm:grid-cols-2' : ''} gap-3`}>
                 {/* Target Artist / Mascot */}
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
@@ -494,38 +1129,62 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                   </div>
                 </div>
 
-                {/* Time Window */}
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                    Date range
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setWindowMode('upcoming_60')}
-                      disabled={isScanning}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                        windowMode === 'upcoming_60'
-                          ? 'bg-[#1A3668] dark:bg-sky-600 text-white border-transparent shadow-xs'
-                          : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      Upcoming 60 Days
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setWindowMode('selected_month')}
-                      disabled={isScanning}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                        windowMode === 'selected_month'
-                          ? 'bg-[#1A3668] dark:bg-sky-600 text-white border-transparent shadow-xs'
-                          : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {targetMonthLabel}
-                    </button>
+                {/* Section-specific secondary control */}
+                {activeSection === 'schedules' && (
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                      Date range
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setWindowMode('upcoming_60')}
+                        disabled={isScanning}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                          windowMode === 'upcoming_60'
+                            ? 'bg-[#1A3668] dark:bg-sky-600 text-white border-transparent shadow-xs'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        Upcoming 60 Days
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWindowMode('selected_month')}
+                        disabled={isScanning}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                          windowMode === 'selected_month'
+                            ? 'bg-[#1A3668] dark:bg-sky-600 text-white border-transparent shadow-xs'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {targetMonthLabel}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
+
+                {activeSection === 'projects' && (
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                      Category focus
+                    </label>
+                    <select
+                      value={projectCategoryFocus}
+                      onChange={(e) => setProjectCategoryFocus(e.target.value as 'all' | ProjectCategory)}
+                      disabled={isScanning}
+                      className="w-full px-3 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer"
+                    >
+                      <option value="all">All Categories (Shows, MVs, Movies, Brands)</option>
+                      <option value="shows">📺 Shows &amp; Series</option>
+                      <option value="guest_appearances">🎤 Guest Appearances</option>
+                      <option value="movies">🎬 Movies &amp; Films</option>
+                      <option value="music_videos">🎵 Music Videos &amp; OSTs</option>
+                      <option value="owned_brands">👑 Owned Brands</option>
+                      <option value="partner_brands">🤝 Partner Brands</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
@@ -537,7 +1196,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                     onChange={(e) => setCustomTopic(e.target.value)}
                     maxLength={120}
                     disabled={isScanning}
-                    placeholder="Optional keyword (e.g., Hong Kong, Lavojoy, fan meeting, TikTok live...)"
+                    placeholder={sectionMeta.keywordPlaceholder}
                     className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                   />
                 </div>
@@ -555,13 +1214,13 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                   ) : (
                     <>
                       <Sparkles className="w-4 h-4" />
-                      <span>{hasScanned ? 'Scan Again' : 'Scan for New Schedules'}</span>
+                      <span>{hasScanned ? 'Scan Again' : sectionMeta.webBtnLabel}</span>
                     </>
                   )}
                 </button>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Tip: X/Twitter, Instagram, and Facebook often delay search indexing for newly posted tweets by several hours. If you already spotted a brand-new post, switch to <strong>Paste X / IG / FB Post Links</strong> to extract the full thread and all photos right away.
+                Tip: Newly posted X/Twitter, Instagram, and Facebook announcements often take a few hours to show up in web search. Switch to <strong>Paste Post Links</strong> to extract any fresh link and its photos immediately.
               </p>
             </>
           ) : (
@@ -569,7 +1228,9 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-bold text-[#1A3668] dark:text-sky-300 flex items-center gap-1.5">
                   <MessageSquarePlus className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                  <span>Paste 1 or more X/Twitter, Instagram, or Facebook post/thread links (up to 8)</span>
+                  <span>
+                    Paste 1 or more {activeSection === 'projects' ? 'X, Instagram, YouTube, or Facebook' : 'X/Twitter, Instagram, or Facebook'} post links (up to 8)
+                  </span>
                 </label>
                 {sourceLinksInput && (
                   <button
@@ -586,14 +1247,14 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 onChange={(e) => setSourceLinksInput(e.target.value)}
                 rows={3}
                 disabled={isScanning}
-                placeholder={'Paste one or multiple post links (one per line):\nhttps://x.com/StarArena_/status/...\nhttps://x.com/Lavojoy_TH/status/...'}
+                placeholder={sectionMeta.linksPlaceholder}
                 className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-800 border border-sky-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 resize-none font-mono"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
                   {parsedSourceUrls.length > 0
-                    ? `${parsedSourceUrls.length} valid link${parsedSourceUrls.length === 1 ? '' : 's'} detected — automatically pulls connected X threads, all photos, registration & sale dates.`
-                    : 'Supports separate event posts at once OR multiple replies from the same thread.'}
+                    ? `${parsedSourceUrls.length} valid link${parsedSourceUrls.length === 1 ? '' : 's'} detected — pulls original-language text, connected threads & all photos.`
+                    : 'Supports separate posts at once OR multiple replies from the same thread.'}
                 </span>
                 <button
                   type="button"
@@ -609,7 +1270,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                   ) : (
                     <>
                       <Sparkles className="w-4 h-4" />
-                      <span>Extract Schedule{parsedSourceUrls.length > 1 ? 's' : ''} &amp; Photos</span>
+                      <span>{sectionMeta.linkBtnLabel} &amp; Photos</span>
                     </>
                   )}
                 </button>
@@ -634,13 +1295,13 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
               </div>
               <h3 className="text-sm font-extrabold text-slate-800 dark:text-white">
                 {scanMode === 'direct_links'
-                  ? 'Paste any new X/Twitter, Instagram, or Facebook announcement links above'
-                  : 'Ready to scan for new schedules not yet on your calendar'}
+                  ? `Paste any ${activeSection === 'projects' ? 'X, Instagram, YouTube, or Facebook' : 'X/Twitter, Instagram, or Facebook'} link above`
+                  : sectionMeta.emptyReadyTitleWeb}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1.5 leading-relaxed">
                 {scanMode === 'direct_links'
-                  ? 'You can paste multiple different event tweets at once or a thread of replies. We pull the full Thai/English details, every attached poster photo, and ticket/registration/winner dates for your approval.'
-                  : 'Runs both English & Thai searches across GMMTV schedules, international fan meetings, and brand livestreams — and automatically hides events already on your calendar.'}
+                  ? sectionMeta.emptyReadyDescLinks
+                  : sectionMeta.emptyReadyDescWeb}
               </p>
             </div>
           )}
@@ -651,10 +1312,10 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
               <p className="text-sm font-bold text-slate-800 dark:text-white">
                 {scanMode === 'direct_links'
                   ? 'Reading full post/thread text & pulling all attached photos...'
-                  : 'Running Thai & English fresh-schedule search...'}
+                  : `Running Thai & English search for ${sectionMeta.label}...`}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Extracting dates, timezones, venues, registration/sale periods, and filtering out events already on your calendar.
+                Preserving original-language details, extracting links &amp; photos, and checking for duplicates.
               </p>
             </div>
           )}
@@ -666,7 +1327,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 <div className="space-y-0.5 flex-1 min-w-[200px]">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-extrabold text-[#1A3668] dark:text-white">
-                      {newCandidates.length} new schedule{newCandidates.length === 1 ? '' : 's'} found
+                      {newItems.length} new {newItems.length === 1 ? sectionMeta.itemNounSingular : sectionMeta.itemNounPlural} found
                     </span>
                     {windowLabel && (
                       <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -682,7 +1343,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
-                  {duplicateCandidates.length > 0 && (
+                  {duplicateItems.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setShowDuplicates((prev) => !prev)}
@@ -690,12 +1351,12 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                     >
                       {showDuplicates ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                       <span>
-                        {showDuplicates ? 'Hide' : 'Show'} Already on Calendar ({duplicateCandidates.length})
+                        {showDuplicates ? 'Hide' : 'Show'} {sectionMeta.existingLabel} ({duplicateItems.length})
                       </span>
                     </button>
                   )}
 
-                  {pendingNewCandidates.length >= 2 && (
+                  {pendingNewItems.length >= 2 && (
                     <button
                       type="button"
                       onClick={handleApproveAllNew}
@@ -706,7 +1367,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                       <span>
                         {isApprovingAll
                           ? 'Adding...'
-                          : `Approve All New (${pendingNewCandidates.length})`}
+                          : `Approve All New (${pendingNewItems.length})`}
                       </span>
                     </button>
                   )}
@@ -714,15 +1375,15 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
               </div>
 
               {/* Empty Results */}
-              {displayedCandidates.length === 0 ? (
+              {displayedIdsSet.size === 0 ? (
                 <div className="text-center py-8 px-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 space-y-2.5">
                   <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
-                    {duplicateCandidates.length > 0
-                      ? 'Every web-indexed event found is already on your calendar'
-                      : 'No new announcements waiting for approval'}
+                    {duplicateItems.length > 0
+                      ? `Every item found is already in your ${sectionMeta.label}`
+                      : `No new ${sectionMeta.itemNounPlural} waiting for approval`}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                    X/Twitter, Instagram, and Facebook posts from the last few hours often haven&apos;t been indexed by Google yet. Paste the post link(s) directly to pull all text, threads, and photos right away.
+                    Recent X/Twitter, Instagram, and Facebook posts may not be indexed by search yet. Paste the post link(s) directly to pull all text and photos right away.
                   </p>
                   {scanMode !== 'direct_links' && (
                     <button
@@ -731,381 +1392,820 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs cursor-pointer"
                     >
                       <Link2 className="w-3.5 h-3.5" />
-                      <span>Paste X / IG / FB Post Links Instead</span>
+                      <span>Paste Post Links Instead</span>
                     </button>
                   )}
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {displayedCandidates.map((ev) => {
-                    const isAdded = Boolean(addedIds[ev.id]);
-                    const isBusy = approvingId === ev.id;
-                    const safeLink = isSafeHttpUrl(ev.link) ? ev.link : '';
-                    const safeThreadLinks = (ev.threadLinks || []).filter((u) => isSafeHttpUrl(u));
-                    const activePosters = (ev.posterUrls || []).filter(
-                      (u) => isSafeHttpUrl(u) && !failedImages[u]
-                    );
-                    const threadUpdates = ev.threadUpdates || [];
+                  {/* ================================================= */}
+                  {/* 1. SCHEDULES CANDIDATES                           */}
+                  {/* ================================================= */}
+                  {activeSection === 'schedules' &&
+                    scheduleCandidates
+                      .filter((ev) => displayedIdsSet.has(ev.id))
+                      .map((ev) => {
+                        const isAdded = Boolean(addedIds[ev.id]);
+                        const isBusy = approvingId === ev.id;
+                        const safeLink = isSafeHttpUrl(ev.link) ? ev.link : '';
+                        const safeThreadLinks = (ev.threadLinks || []).filter((u) => isSafeHttpUrl(u));
+                        const activePosters = cleanPhotoList(ev.posterUrls);
+                        const threadUpdates = ev.threadUpdates || [];
 
-                    return (
-                      <div
-                        key={ev.id}
-                        className={`rounded-xl border p-4 transition-all ${
-                          isAdded
-                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
-                            : ev.isPossibleDuplicate
-                              ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-800/60'
-                              : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                          <div className="space-y-2.5 flex-1 min-w-0">
-                            {/* Badges row */}
-                            <div className="flex items-center flex-wrap gap-1.5">
-                              <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
-                                {ev.category}
-                              </span>
-                              {ev.members.map((m) => {
-                                const info = MEMBER_LABELS[m] || {
-                                  label: m,
-                                  badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
-                                };
-                                return (
-                                  <span
-                                    key={m}
-                                    className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${info.badgeClass}`}
-                                  >
-                                    {info.label}
+                        return (
+                          <div
+                            key={ev.id}
+                            className={`rounded-xl border p-4 transition-all ${
+                              isAdded
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
+                                : ev.isPossibleDuplicate
+                                  ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-800/60'
+                                  : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                              <div className="space-y-2.5 flex-1 min-w-0">
+                                <div className="flex items-center flex-wrap gap-1.5">
+                                  <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                                    {ev.category}
                                   </span>
-                                );
-                              })}
-                              {activePosters.length > 0 && (
-                                <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-                                  <Images className="w-3 h-3" />
-                                  {activePosters.length} Photo{activePosters.length === 1 ? '' : 's'}
-                                </span>
-                              )}
-                              {(threadUpdates.length > 0 || safeThreadLinks.length > 1) && (
-                                <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                                  <MessageSquarePlus className="w-3 h-3" />
-                                  Thread Merged
-                                </span>
-                              )}
-                              {ev.confidence === 'medium' && (
-                                <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                                  Double-check details
-                                </span>
-                              )}
-                              {ev.isPossibleDuplicate && !isAdded && (
-                                <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
-                                  <AlertTriangle className="w-3 h-3" />
-                                  Already on calendar{ev.matchedExistingTitle ? `: "${ev.matchedExistingTitle}"` : ''}
-                                </span>
-                              )}
-                              {isAdded && (
-                                <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-emerald-600 text-white">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  Added to Calendar
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Title */}
-                            <h4 className="text-sm sm:text-[15px] font-extrabold text-[#1A3668] dark:text-white leading-snug">
-                              {ev.title}
-                            </h4>
-
-                            {/* Metadata row */}
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
-                              <span className="inline-flex items-center gap-1.5 font-semibold">
-                                <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                {formatDisplayDate(ev.date)}
-                                {ev.endDate ? ` – ${formatDisplayDate(ev.endDate)}` : ''}
-                                {ev.endDate && (
-                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
-                                    Multi-Day
-                                  </span>
-                                )}
-                              </span>
-                              <span className="inline-flex items-center gap-1.5">
-                                <Clock className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                                {ev.isAllDay || !ev.time
-                                  ? 'All Day / TBA'
-                                  : `${ev.time}${ev.endTime ? ` – ${ev.endTime}` : ''} ${ev.timezone || 'BKK'}`}
-                              </span>
-                              {ev.location && (
-                                <span className="inline-flex items-center gap-1.5 flex-wrap">
-                                  <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                                  <span>{ev.location}</span>
-                                  {ev.locationUrl && isSafeHttpUrl(ev.locationUrl) && (
-                                    <a
-                                      href={ev.locationUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-0.5 text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:underline"
-                                    >
-                                      <span>Google Maps</span>
-                                      <ExternalLink className="w-2.5 h-2.5" />
-                                    </a>
-                                  )}
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Live / Social Media Pages (TikTok Live, Facebook Live, YouTube, etc.) */}
-                            {ev.watchPlatforms && ev.watchPlatforms.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {ev.watchPlatforms.map((wp) =>
-                                  isSafeHttpUrl(wp.url) ? (
-                                    <a
-                                      key={wp.id || wp.url}
-                                      href={wp.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
-                                    >
-                                      <Tv className="w-3 h-3 shrink-0" />
-                                      <span>
-                                        {wp.platform}
-                                        {wp.name && wp.name.toLowerCase() !== wp.platform.toLowerCase()
-                                          ? ` • ${wp.name}`
-                                          : ''}
-                                      </span>
-                                      <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-75" />
-                                    </a>
-                                  ) : null
-                                )}
-                              </div>
-                            )}
-
-                            {/* Description (Full merged main + thread text) */}
-                            {ev.description && (
-                              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
-                                {ev.description}
-                              </p>
-                            )}
-
-                            {/* Thread Continuation Updates & Links */}
-                            {(threadUpdates.length > 0 || safeThreadLinks.length > 1) && (
-                              <div className="p-2.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 space-y-1.5">
-                                <div className="text-[11px] font-extrabold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5">
-                                  <MessageSquarePlus className="w-3.5 h-3.5" />
-                                  <span>Included from Thread / Multi-Post Continuation</span>
-                                </div>
-                                {threadUpdates.length > 0 && (
-                                  <ul className="list-disc pl-4 space-y-0.5 text-[11.5px] text-indigo-900/90 dark:text-indigo-200">
-                                    {threadUpdates.map((item, idx) => (
-                                      <li key={idx}>{item}</li>
-                                    ))}
-                                  </ul>
-                                )}
-                                {safeThreadLinks.length > 1 && (
-                                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                                    {safeThreadLinks.map((tLink, idx) => (
-                                      <a
-                                        key={tLink}
-                                        href={tLink}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-800 text-[10.5px] font-bold text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 hover:underline"
+                                  {ev.members.map((m) => {
+                                    const info = MEMBER_LABELS[m] || {
+                                      label: m,
+                                      badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+                                    };
+                                    return (
+                                      <span
+                                        key={m}
+                                        className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${info.badgeClass}`}
                                       >
-                                        <span>{idx === 0 ? 'Main Post' : `Thread #${idx + 1}`}</span>
-                                        <ExternalLink className="w-2.5 h-2.5" />
-                                      </a>
-                                    ))}
+                                        {info.label}
+                                      </span>
+                                    );
+                                  })}
+                                  {activePosters.length > 0 && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                                      <Images className="w-3 h-3" />
+                                      {activePosters.length} Photo{activePosters.length === 1 ? '' : 's'}
+                                    </span>
+                                  )}
+                                  {(threadUpdates.length > 0 || safeThreadLinks.length > 1) && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                      <MessageSquarePlus className="w-3 h-3" />
+                                      Thread Merged
+                                    </span>
+                                  )}
+                                  {ev.confidence === 'medium' && (
+                                    <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                                      Double-check details
+                                    </span>
+                                  )}
+                                  {ev.isPossibleDuplicate && !isAdded && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                      <AlertTriangle className="w-3 h-3" />
+                                      Already on calendar{ev.matchedExistingTitle ? `: "${ev.matchedExistingTitle}"` : ''}
+                                    </span>
+                                  )}
+                                  {isAdded && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-emerald-600 text-white">
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      Added to Calendar
+                                    </span>
+                                  )}
+                                </div>
+
+                                <h4 className="text-sm sm:text-[15px] font-extrabold text-[#1A3668] dark:text-white leading-snug">
+                                  {ev.title}
+                                </h4>
+
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                                    <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                    {formatDisplayDate(ev.date)}
+                                    {ev.endDate ? ` – ${formatDisplayDate(ev.endDate)}` : ''}
+                                    {ev.endDate && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
+                                        Multi-Day
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <Clock className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                                    {ev.isAllDay || !ev.time
+                                      ? 'All Day / TBA'
+                                      : `${ev.time}${ev.endTime ? ` – ${ev.endTime}` : ''} ${ev.timezone || 'BKK'}`}
+                                  </span>
+                                  {ev.location && (
+                                    <span className="inline-flex items-center gap-1.5 flex-wrap">
+                                      <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                      <span>{ev.location}</span>
+                                      {ev.locationUrl && isSafeHttpUrl(ev.locationUrl) && (
+                                        <a
+                                          href={ev.locationUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-0.5 text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:underline"
+                                        >
+                                          <span>Google Maps</span>
+                                          <ExternalLink className="w-2.5 h-2.5" />
+                                        </a>
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {ev.watchPlatforms && ev.watchPlatforms.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {ev.watchPlatforms.map((wp) =>
+                                      isSafeHttpUrl(wp.url) ? (
+                                        <a
+                                          key={wp.id || wp.url}
+                                          href={wp.url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
+                                        >
+                                          <Tv className="w-3 h-3 shrink-0" />
+                                          <span>
+                                            {wp.platform}
+                                            {wp.name && wp.name.toLowerCase() !== wp.platform.toLowerCase()
+                                              ? ` • ${wp.name}`
+                                              : ''}
+                                          </span>
+                                          <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                        </a>
+                                      ) : null
+                                    )}
                                   </div>
                                 )}
-                              </div>
-                            )}
 
-                            {/* Detected Sub-Periods from Thread (Registration / Purchasing / Winner) */}
-                            {(ev.registration || ev.purchasing || ev.winnerAnnouncement) && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {ev.registration && (
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/40 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800">
-                                    <Ticket className="w-3 h-3" />
-                                    Registration:{' '}
-                                    {ev.registration.startDate && ev.registration.endDate
-                                      ? `${ev.registration.startDate} – ${ev.registration.endDate}`
-                                      : ev.registration.startDate
-                                        ? ev.registration.startDate
-                                        : ev.registration.endDate
-                                          ? `Until ${ev.registration.endDate}`
-                                          : 'TBA'}
-                                  </span>
+                                {ev.description && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                                    {ev.description}
+                                  </p>
                                 )}
-                                {ev.purchasing && (
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800">
-                                    <ShoppingBag className="w-3 h-3" />
-                                    Purchasing / Sale:{' '}
-                                    {ev.purchasing.startDate && ev.purchasing.endDate
-                                      ? `${ev.purchasing.startDate} – ${ev.purchasing.endDate}`
-                                      : ev.purchasing.startDate
-                                        ? ev.purchasing.startDate
-                                        : ev.purchasing.endDate
-                                          ? `Until ${ev.purchasing.endDate}`
-                                          : 'TBA'}
-                                  </span>
-                                )}
-                                {ev.winnerAnnouncement && (
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
-                                    <Trophy className="w-3 h-3" />
-                                    Winners: {ev.winnerAnnouncement.date || 'TBA'}
-                                  </span>
-                                )}
-                              </div>
-                            )}
 
-                            {/* Multi-Photo Poster Gallery from Post / Thread / Carousel */}
-                            <div className="space-y-1.5">
-                              {activePosters.length > 0 && (
-                                <div className="flex flex-wrap gap-2">
-                                  {activePosters.map((photoUrl, pIdx) => (
-                                    <div
-                                      key={photoUrl}
-                                      className="relative group w-20 h-24 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 shrink-0"
-                                    >
-                                      <button
-                                        type="button"
-                                        onClick={() => setPreviewPhotoUrl(photoUrl)}
-                                        className="w-full h-full block cursor-pointer"
-                                        title={`Preview photo ${pIdx + 1}`}
-                                      >
-                                        <img
-                                          src={photoUrl}
-                                          alt={`${ev.title} poster ${pIdx + 1}`}
-                                          referrerPolicy="no-referrer"
-                                          loading="lazy"
-                                          onError={() =>
-                                            setFailedImages((prev) => ({ ...prev, [photoUrl]: true }))
-                                          }
-                                          className="w-full h-full object-contain bg-slate-100 dark:bg-slate-900"
-                                        />
-                                      </button>
-                                      {!isAdded && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRemoveCandidatePhoto(ev.id, photoUrl)}
-                                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 hover:bg-rose-600 text-white flex items-center justify-center opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
-                                          title="Remove this photo"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
-                                      )}
-                                      <span className="absolute bottom-0.5 left-1 text-[9px] font-bold px-1 rounded bg-slate-900/70 text-white">
-                                        {pIdx + 1}/{activePosters.length}
-                                      </span>
+                                {(threadUpdates.length > 0 || safeThreadLinks.length > 1) && (
+                                  <div className="p-2.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 space-y-1.5">
+                                    <div className="text-[11px] font-extrabold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5">
+                                      <MessageSquarePlus className="w-3.5 h-3.5" />
+                                      <span>Included from Thread / Multi-Post Continuation</span>
                                     </div>
-                                  ))}
-                                </div>
-                              )}
+                                    {threadUpdates.length > 0 && (
+                                      <ul className="list-disc pl-4 space-y-0.5 text-[11.5px] text-indigo-900/90 dark:text-indigo-200">
+                                        {threadUpdates.map((item, idx) => (
+                                          <li key={idx}>{item}</li>
+                                        ))}
+                                      </ul>
+                                    )}
+                                    {safeThreadLinks.length > 1 && (
+                                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                        {safeThreadLinks.map((tLink, idx) => (
+                                          <a
+                                            key={tLink}
+                                            href={tLink}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-800 text-[10.5px] font-bold text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 hover:underline"
+                                          >
+                                            <span>{idx === 0 ? 'Main Post' : `Thread #${idx + 1}`}</span>
+                                            <ExternalLink className="w-2.5 h-2.5" />
+                                          </a>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
 
-                              {!isAdded && (
-                                <div>
-                                  {photoAddOpenForId === ev.id ? (
-                                    <div className="flex items-center gap-1.5">
-                                      <input
-                                        type="text"
-                                        value={photoAddInput}
-                                        onChange={(e) => setPhotoAddInput(e.target.value)}
-                                        placeholder="Paste 1 or more https:// photo URLs from IG/FB/X..."
-                                        className="flex-1 px-2.5 py-1 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() => handleAddCandidatePhoto(ev.id)}
-                                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
-                                      >
-                                        Add
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setPhotoAddOpenForId(null);
-                                          setPhotoAddInput('');
-                                        }}
-                                        className="px-2 py-1 rounded-lg text-[11px] text-slate-500 hover:text-slate-700 cursor-pointer"
-                                      >
-                                        Cancel
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setPhotoAddOpenForId(ev.id);
-                                        setPhotoAddInput('');
-                                      }}
-                                      className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 cursor-pointer"
-                                    >
-                                      <Plus className="w-3 h-3" />
-                                      <span>
-                                        {activePosters.length > 0
-                                          ? 'Add another photo URL'
-                                          : 'Attach photo URL(s) from post/carousel'}
+                                {(ev.registration || ev.purchasing || ev.winnerAnnouncement) && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {ev.registration && (
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/40 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800">
+                                        <Ticket className="w-3 h-3" />
+                                        Registration:{' '}
+                                        {ev.registration.startDate && ev.registration.endDate
+                                          ? `${ev.registration.startDate} – ${ev.registration.endDate}`
+                                          : ev.registration.startDate
+                                            ? ev.registration.startDate
+                                            : ev.registration.endDate
+                                              ? `Until ${ev.registration.endDate}`
+                                              : 'TBA'}
                                       </span>
-                                    </button>
+                                    )}
+                                    {ev.purchasing && (
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800">
+                                        <ShoppingBag className="w-3 h-3" />
+                                        Purchasing / Sale:{' '}
+                                        {ev.purchasing.startDate && ev.purchasing.endDate
+                                          ? `${ev.purchasing.startDate} – ${ev.purchasing.endDate}`
+                                          : ev.purchasing.startDate
+                                            ? ev.purchasing.startDate
+                                            : ev.purchasing.endDate
+                                              ? `Until ${ev.purchasing.endDate}`
+                                              : 'TBA'}
+                                      </span>
+                                    )}
+                                    {ev.winnerAnnouncement && (
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
+                                        <Trophy className="w-3 h-3" />
+                                        Winners: {ev.winnerAnnouncement.date || 'TBA'}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+
+                                {renderPhotoGallery(ev.id, ev.title, ev.posterUrls, isAdded)}
+
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {ev.sourceName && <span>Source: {ev.sourceName}</span>}
+                                  {ev.hashtags && (
+                                    <span className="text-sky-600 dark:text-sky-400 font-medium">{ev.hashtags}</span>
+                                  )}
+                                  {safeLink && (
+                                    <a
+                                      href={safeLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                                    >
+                                      <span>View Announcement</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
                                   )}
                                 </div>
-                              )}
-                            </div>
+                              </div>
 
-                            {/* Source & Hashtags */}
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              {ev.sourceName && <span>Source: {ev.sourceName}</span>}
-                              {ev.hashtags && (
-                                <span className="text-sky-600 dark:text-sky-400 font-medium">{ev.hashtags}</span>
-                              )}
-                              {safeLink && (
-                                <a
-                                  href={safeLink}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
-                                >
-                                  <span>View Announcement</span>
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
+                              {!isAdded && (
+                                <div className="flex sm:flex-col items-stretch gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveSchedule(ev)}
+                                    disabled={isBusy || isApprovingAll}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>{isBusy ? 'Saving...' : 'Approve & Add'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onEditCandidate({ ...ev, posterUrls: cleanPhotoList(ev.posterUrls) })
+                                    }
+                                    disabled={isBusy || isApprovingAll}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-600 text-xs font-bold cursor-pointer transition-all"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>Edit First</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDismiss(ev.id)}
+                                    disabled={isBusy || isApprovingAll}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold cursor-pointer transition-all"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Dismiss</span>
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </div>
+                        );
+                      })}
 
-                          {/* Action Buttons */}
-                          {!isAdded && (
-                            <div className="flex sm:flex-col items-stretch gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleApproveSingle(ev)}
-                                disabled={isBusy || isApprovingAll}
-                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>{isBusy ? 'Saving...' : 'Approve & Add'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onEditCandidate(getCleanCandidate(ev))}
-                                disabled={isBusy || isApprovingAll}
-                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-600 text-xs font-bold cursor-pointer transition-all"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                                <span>Edit First</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDismiss(ev.id)}
-                                disabled={isBusy || isApprovingAll}
-                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold cursor-pointer transition-all"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Dismiss</span>
-                              </button>
+                  {/* ================================================= */}
+                  {/* 2. PROJECTS CANDIDATES                            */}
+                  {/* ================================================= */}
+                  {activeSection === 'projects' &&
+                    projectCandidates
+                      .filter((p) => displayedIdsSet.has(p.id))
+                      .map((proj) => {
+                        const isAdded = Boolean(addedIds[proj.id]);
+                        const isBusy = approvingId === proj.id;
+                        const artistInfo = MEMBER_LABELS[proj.artist] || MEMBER_LABELS.jimmysea;
+                        const activePhotos = cleanPhotoList(proj.posterUrls);
+
+                        return (
+                          <div
+                            key={proj.id}
+                            className={`rounded-xl border p-4 transition-all ${
+                              isAdded
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
+                                : proj.isPossibleDuplicate
+                                  ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-800/60'
+                                  : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                              <div className="space-y-2.5 flex-1 min-w-0">
+                                <div className="flex items-center flex-wrap gap-1.5">
+                                  <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-950/70 text-purple-800 dark:text-purple-200">
+                                    {PROJECT_CATEGORY_LABELS[proj.category] || proj.category}
+                                  </span>
+                                  <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${artistInfo.badgeClass}`}>
+                                    {artistInfo.label}
+                                  </span>
+                                  <span className="text-[10.5px] font-bold uppercase px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                                    {proj.status}
+                                  </span>
+                                  {activePhotos.length > 0 && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                                      <Images className="w-3 h-3" />
+                                      {activePhotos.length} Photo{activePhotos.length === 1 ? '' : 's'}
+                                    </span>
+                                  )}
+                                  {proj.isPossibleDuplicate && !isAdded && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                      <AlertTriangle className="w-3 h-3" />
+                                      Already in Projects{proj.matchedExistingTitle ? `: "${proj.matchedExistingTitle}"` : ''}
+                                    </span>
+                                  )}
+                                  {isAdded && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-emerald-600 text-white">
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      Added to Projects
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div>
+                                  <h4 className="text-sm sm:text-[15px] font-extrabold text-[#1A3668] dark:text-white leading-snug">
+                                    {proj.title}
+                                  </h4>
+                                  {(proj.englishTitle || proj.thaiTitle) && (
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                      {[proj.englishTitle, proj.thaiTitle].filter((s) => s && s !== proj.title).join(' • ')}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                                  {(proj.year || proj.releaseDate) && (
+                                    <span className="inline-flex items-center gap-1 font-semibold">
+                                      <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                                      {proj.releaseDate ? formatDisplayDate(proj.releaseDate) : proj.year}
+                                    </span>
+                                  )}
+                                  {proj.platform && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <Tv className="w-3.5 h-3.5 text-sky-600" />
+                                      {proj.platform}
+                                    </span>
+                                  )}
+                                  {proj.role && <span>Role: {proj.role}</span>}
+                                  {proj.jimmyRole && <span>🥑 {proj.jimmyRole}</span>}
+                                  {proj.seaRole && <span>🌊 {proj.seaRole}</span>}
+                                  {proj.director && <span>Dir: {proj.director}</span>}
+                                  {proj.episodeCount && <span>{proj.episodeCount}</span>}
+                                </div>
+
+                                {proj.description && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                                    {proj.description}
+                                  </p>
+                                )}
+
+                                {proj.watchLinks && proj.watchLinks.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {proj.watchLinks.map((wl, idx) =>
+                                      isSafeHttpUrl(wl.url) ? (
+                                        <a
+                                          key={`${wl.url}-${idx}`}
+                                          href={wl.url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:underline"
+                                        >
+                                          <span>{wl.label || wl.platform || 'Watch / Official'}</span>
+                                          <ExternalLink className="w-2.5 h-2.5" />
+                                        </a>
+                                      ) : null
+                                    )}
+                                  </div>
+                                )}
+
+                                {renderPhotoGallery(proj.id, proj.title, proj.posterUrls, isAdded)}
+
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {proj.sourceName && <span>Source: {proj.sourceName}</span>}
+                                  {proj.primaryLink && isSafeHttpUrl(proj.primaryLink) && (
+                                    <a
+                                      href={proj.primaryLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                                    >
+                                      <span>Open Source Link</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+
+                              {!isAdded && (
+                                <div className="flex sm:flex-col items-stretch gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveProjectItem(proj)}
+                                    disabled={isBusy || isApprovingAll || !onApproveProject}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>{isBusy ? 'Saving...' : 'Approve & Add'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDismiss(proj.id)}
+                                    disabled={isBusy || isApprovingAll}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold cursor-pointer transition-all"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Dismiss</span>
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                          </div>
+                        );
+                      })}
+
+                  {/* ================================================= */}
+                  {/* 3. FAN CLUBS & FAN CLUB EVENTS CANDIDATES         */}
+                  {/* ================================================= */}
+                  {activeSection === 'fanclubs' &&
+                    fanClubCandidates
+                      .filter((fc) => displayedIdsSet.has(fc.id))
+                      .map((item) => {
+                        const isAdded = Boolean(addedIds[item.id]);
+                        const isBusy = approvingId === item.id;
+                        const isEvent = item.entryType === 'club_event' && Boolean(item.clubEvent);
+                        const ev = item.clubEvent;
+                        const club = item.club;
+                        const actorInfo = MEMBER_LABELS[club.actor] || MEMBER_LABELS.everyone;
+                        const chosenClubId =
+                          selectedClubForEvent[item.id] ?? ev?.matchedClubId ?? '__create_new__';
+
+                        return (
+                          <div
+                            key={item.id}
+                            className={`rounded-xl border p-4 transition-all ${
+                              isAdded
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
+                                : item.isPossibleDuplicate
+                                  ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-800/60'
+                                  : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                              <div className="space-y-2.5 flex-1 min-w-0">
+                                <div className="flex items-center flex-wrap gap-1.5">
+                                  <span
+                                    className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md ${
+                                      isEvent
+                                        ? 'bg-pink-100 dark:bg-pink-950/70 text-pink-800 dark:text-pink-200'
+                                        : 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200'
+                                    }`}
+                                  >
+                                    {isEvent && ev
+                                      ? `Fan Club Event • ${FANCLUB_EVENT_CATEGORY_LABELS[ev.category] || 'Event'}`
+                                      : `🌍 Fan Club Directory (${club.flagEmoji || '🌐'} ${club.countryName})`}
+                                  </span>
+                                  <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${actorInfo.badgeClass}`}>
+                                    {actorInfo.label}
+                                  </span>
+                                  {item.isPossibleDuplicate && !isAdded && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                      <AlertTriangle className="w-3 h-3" />
+                                      Already exists{item.matchedExistingTitle ? `: "${item.matchedExistingTitle}"` : ''}
+                                    </span>
+                                  )}
+                                  {isAdded && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-emerald-600 text-white">
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      {isEvent ? 'Event Saved to Fan Club' : 'Added to Fan Clubs'}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <h4 className="text-sm sm:text-[15px] font-extrabold text-[#1A3668] dark:text-white leading-snug">
+                                  {isEvent && ev ? ev.title : club.name}
+                                  {!isEvent && club.handle && (
+                                    <span className="ml-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                                      {club.handle}
+                                    </span>
+                                  )}
+                                </h4>
+
+                                {isEvent && ev ? (
+                                  <>
+                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                                        <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                                        {formatDisplayDate(ev.date)}
+                                        {ev.endDate ? ` – ${formatDisplayDate(ev.endDate)}` : ''}
+                                      </span>
+                                      {ev.time && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <Clock className="w-3.5 h-3.5 text-sky-600" />
+                                          {ev.time}
+                                        </span>
+                                      )}
+                                      {ev.location && (
+                                        <span className="inline-flex items-center gap-1.5 flex-wrap">
+                                          <MapPin className="w-3.5 h-3.5 text-rose-500" />
+                                          <span>{ev.location}</span>
+                                          {ev.locationUrl && isSafeHttpUrl(ev.locationUrl) && (
+                                            <a
+                                              href={ev.locationUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex items-center gap-0.5 text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:underline"
+                                            >
+                                              <span>Google Maps</span>
+                                              <ExternalLink className="w-2.5 h-2.5" />
+                                            </a>
+                                          )}
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {/* Attach to existing Fan Club or Create New */}
+                                    {!isAdded && (
+                                      <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center gap-2">
+                                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                                          Attach event to Fan Club:
+                                        </label>
+                                        <select
+                                          value={chosenClubId}
+                                          onChange={(e) =>
+                                            setSelectedClubForEvent((prev) => ({
+                                              ...prev,
+                                              [item.id]: e.target.value,
+                                            }))
+                                          }
+                                          className="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                                        >
+                                          <option value="__create_new__">
+                                            + Create New Fan Club (&ldquo;{ev.clubName || club.name}&rdquo;)
+                                          </option>
+                                          {existingFanClubs.map((existing) => (
+                                            <option key={existing.id} value={existing.id}>
+                                              {existing.flagEmoji} {existing.name}
+                                              {existing.handle ? ` (${existing.handle})` : ''}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )}
+
+                                    {ev.description && (
+                                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                                        {ev.description}
+                                      </p>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                                      <span>
+                                        {club.flagEmoji} {club.countryName}
+                                        {club.city ? ` • ${club.city}` : ''}
+                                      </span>
+                                      {club.socials.length > 0 && (
+                                        <span>{club.socials.length} social link{club.socials.length === 1 ? '' : 's'}</span>
+                                      )}
+                                    </div>
+                                    {club.description && (
+                                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                                        {club.description}
+                                      </p>
+                                    )}
+                                    {club.socials.length > 0 && (
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {club.socials.map((soc, idx) =>
+                                          isSafeHttpUrl(soc.url) ? (
+                                            <a
+                                              key={`${soc.url}-${idx}`}
+                                              href={soc.url}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:underline"
+                                            >
+                                              <span className="uppercase">{soc.label || soc.platform}</span>
+                                              <ExternalLink className="w-2.5 h-2.5" />
+                                            </a>
+                                          ) : null
+                                        )}
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+
+                                {renderPhotoGallery(
+                                  item.id,
+                                  isEvent && ev ? ev.title : club.name,
+                                  item.posterUrls,
+                                  isAdded
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {item.sourceName && <span>Source: {item.sourceName}</span>}
+                                  {item.sourceLink && isSafeHttpUrl(item.sourceLink) && (
+                                    <a
+                                      href={item.sourceLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                                    >
+                                      <span>View Post</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+
+                              {!isAdded && (
+                                <div className="flex sm:flex-col items-stretch gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveFanClubItem(item)}
+                                    disabled={isBusy || isApprovingAll || !onApproveFanClub}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>{isBusy ? 'Saving...' : 'Approve & Add'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDismiss(item.id)}
+                                    disabled={isBusy || isApprovingAll}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold cursor-pointer transition-all"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Dismiss</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                  {/* ================================================= */}
+                  {/* 4. FOOD SUPPORT CANDIDATES                        */}
+                  {/* ================================================= */}
+                  {activeSection === 'food_support' &&
+                    foodCandidates
+                      .filter((f) => displayedIdsSet.has(f.id))
+                      .map((proj) => {
+                        const isAdded = Boolean(addedIds[proj.id]);
+                        const isBusy = approvingId === proj.id;
+                        const actorInfo = MEMBER_LABELS[proj.actor] || MEMBER_LABELS.everyone;
+
+                        return (
+                          <div
+                            key={proj.id}
+                            className={`rounded-xl border p-4 transition-all ${
+                              isAdded
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
+                                : proj.isPossibleDuplicate
+                                  ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-800/60'
+                                  : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                              <div className="space-y-2.5 flex-1 min-w-0">
+                                <div className="flex items-center flex-wrap gap-1.5">
+                                  <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-orange-100 dark:bg-orange-950/70 text-orange-800 dark:text-orange-200">
+                                    {proj.supportType === 'other' && proj.customSupportType
+                                      ? `✨ ${proj.customSupportType}`
+                                      : SUPPORT_TYPE_LABELS[proj.supportType] || proj.supportType}
+                                  </span>
+                                  <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${actorInfo.badgeClass}`}>
+                                    {actorInfo.label}
+                                  </span>
+                                  <span className="text-[10.5px] font-bold uppercase px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                                    {proj.status === 'open'
+                                      ? '🟢 Open'
+                                      : proj.status === 'reached'
+                                        ? '🎯 Reached'
+                                        : '🎉 Delivered'}
+                                  </span>
+                                  {proj.isPossibleDuplicate && !isAdded && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                      <AlertTriangle className="w-3 h-3" />
+                                      Already listed{proj.matchedExistingTitle ? `: "${proj.matchedExistingTitle}"` : ''}
+                                    </span>
+                                  )}
+                                  {isAdded && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-emerald-600 text-white">
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      Added to Food Support
+                                    </span>
+                                  )}
+                                </div>
+
+                                <h4 className="text-sm sm:text-[15px] font-extrabold text-[#1A3668] dark:text-white leading-snug">
+                                  {proj.title}
+                                </h4>
+
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                                  <span className="inline-flex items-center gap-1 font-semibold">
+                                    <HeartHandshake className="w-3.5 h-3.5 text-emerald-600" />
+                                    {proj.flagEmoji || '🇹🇭'} {proj.organizerName}
+                                  </span>
+                                  {proj.eventName && <span>For: {proj.eventName}</span>}
+                                  {proj.eventDate && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <Calendar className="w-3.5 h-3.5 text-sky-600" />
+                                      {formatDisplayDate(proj.eventDate)}
+                                    </span>
+                                  )}
+                                  {proj.deadline && (
+                                    <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                                      Deadline: {formatDisplayDate(proj.deadline)}
+                                    </span>
+                                  )}
+                                  {proj.location && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <MapPin className="w-3.5 h-3.5 text-rose-500" />
+                                      {proj.location}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {proj.targetAmount > 0 && (
+                                  <div className="inline-flex items-center gap-2 text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800">
+                                    <span>
+                                      Goal: {proj.currentAmount.toLocaleString()} / {proj.targetAmount.toLocaleString()} {proj.currency}
+                                    </span>
+                                  </div>
+                                )}
+
+                                {proj.description && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                                    {proj.description}
+                                  </p>
+                                )}
+
+                                {renderPhotoGallery(proj.id, proj.title, proj.proofPhotos, isAdded)}
+
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {proj.sourceName && <span>Source: {proj.sourceName}</span>}
+                                  {proj.hashtags && (
+                                    <span className="text-sky-600 dark:text-sky-400 font-medium">{proj.hashtags}</span>
+                                  )}
+                                  {proj.donationUrl && isSafeHttpUrl(proj.donationUrl) && (
+                                    <a
+                                      href={proj.donationUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-bold text-purple-700 dark:text-purple-400 hover:underline"
+                                    >
+                                      <span>Donation / Form Link</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                  {proj.announcementUrl && isSafeHttpUrl(proj.announcementUrl) && (
+                                    <a
+                                      href={proj.announcementUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                                    >
+                                      <span>View Announcement</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+
+                              {!isAdded && (
+                                <div className="flex sm:flex-col items-stretch gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveFoodItem(proj)}
+                                    disabled={isBusy || isApprovingAll || !onApproveFoodSupport}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>{isBusy ? 'Saving...' : 'Approve & Add'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDismiss(proj.id)}
+                                    disabled={isBusy || isApprovingAll}
+                                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold cursor-pointer transition-all"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Dismiss</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                 </div>
               )}
 
@@ -1144,7 +2244,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
           <span>
             {scannedAt
               ? `Last scanned: ${new Date(scannedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-              : 'Visible only to Hub Owner • Admins continue adding events manually'}
+              : 'Visible only to Hub Owner • Admins continue adding items manually'}
           </span>
           <button
             type="button"
@@ -1173,7 +2273,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
             </button>
             <img
               src={previewPhotoUrl}
-              alt="Scanned poster preview"
+              alt="Scanned photo preview"
               referrerPolicy="no-referrer"
               className="max-w-full max-h-[82vh] rounded-xl object-contain bg-slate-900 shadow-2xl"
             />

@@ -131,12 +131,16 @@ import {
 } from './lib/translateService';
 import { compressImageFile, compressDataUrl } from './lib/imageCompression';
 import { FanHub } from './components/FanHub';
-import type { FanClub, FoodSupportProject } from './types/fanhub';
+import type { FanClub, FanClubEvent, FoodSupportProject, ProofMedia } from './types/fanhub';
 import { INITIAL_FAN_CLUBS, INITIAL_FOOD_SUPPORT_PROJECTS } from './data/initialFanHubData';
 import { ProjectsHub } from './components/ProjectsHub';
 import {
   OwnerScheduleScannerModal,
-  type ScannedScheduleCandidate
+  type ScannerTargetSection,
+  type ScannedScheduleCandidate,
+  type ScannedProjectCandidate,
+  type ScannedFanClubCandidate,
+  type ScannedFoodSupportCandidate
 } from './components/OwnerScheduleScannerModal';
 import type { CareerProject, ActorProfile } from './types/projects';
 import { INITIAL_ACTOR_PROFILES } from './data/initialActorProfiles';
@@ -2529,6 +2533,11 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
   const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
   const [scheduleScannerModalOpen, setScheduleScannerModalOpen] = useState<boolean>(false);
+  const [scannerInitialSection, setScannerInitialSection] = useState<ScannerTargetSection>('schedules');
+  const openOwnerScanner = (section: ScannerTargetSection = 'schedules') => {
+    setScannerInitialSection(section);
+    setScheduleScannerModalOpen(true);
+  };
   const [myRemindersModalOpen, setMyRemindersModalOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedHashtags, setCopiedHashtags] = useState<boolean>(false);
@@ -4634,6 +4643,263 @@ export default function App() {
     } catch (err: any) {
       console.error('Could not save approved scanned event:', err);
       showToast(`Could not add event: ${err?.message || 'Please check your connection and try again.'}`);
+      return false;
+    }
+  };
+
+  // Owner-Only: Directly approve and save a scanned Project to Cloud Firestore
+  const handleApproveScannedProject = async (candidate: ScannedProjectCandidate): Promise<boolean> => {
+    if (!isOwner) return false;
+    try {
+      const cleanPhotos = (candidate.posterUrls || [])
+        .map((u) => normalizeExternalUrl(u))
+        .filter(Boolean);
+      const cleanWatchLinks = (candidate.watchLinks || [])
+        .map((wl, idx) => {
+          const url = normalizeExternalUrl(wl.url);
+          if (!url) return null;
+          return {
+            id: `wl-${Date.now()}-${idx}`,
+            label: (wl.label || wl.platform || 'Watch').trim(),
+            platform: wl.platform?.trim() || undefined,
+            url,
+          };
+        })
+        .filter((wl): wl is { id: string; label: string; platform: string | undefined; url: string } => Boolean(wl));
+
+      const newProject: CareerProject = {
+        id: `proj-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        title: candidate.title.trim(),
+        englishTitle: candidate.englishTitle?.trim() || undefined,
+        thaiTitle: candidate.thaiTitle?.trim() || undefined,
+        category: candidate.category || 'shows',
+        artist: candidate.artist || 'jimmysea',
+        status: candidate.status || 'upcoming',
+        year: candidate.year?.trim() || undefined,
+        releaseDate: candidate.releaseDate?.trim() || undefined,
+        role: candidate.role?.trim() || undefined,
+        jimmyRole: candidate.jimmyRole?.trim() || undefined,
+        seaRole: candidate.seaRole?.trim() || undefined,
+        director: candidate.director?.trim() || undefined,
+        episodeCount: candidate.episodeCount?.trim() || undefined,
+        platform: candidate.platform?.trim() || undefined,
+        description: (candidate.description || '').trim(),
+        imageUrl: cleanPhotos[0] || '',
+        mediaPhotos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
+        mediaFit: 'contain',
+        primaryLink: candidate.primaryLink ? normalizeExternalUrl(candidate.primaryLink) : undefined,
+        watchLinks: cleanWatchLinks.length > 0 ? cleanWatchLinks : undefined,
+        twitterUrl: candidate.twitterUrl ? normalizeExternalUrl(candidate.twitterUrl) : undefined,
+        instagramUrl: candidate.instagramUrl ? normalizeExternalUrl(candidate.instagramUrl) : undefined,
+        officialWebsiteUrl: candidate.officialWebsiteUrl ? normalizeExternalUrl(candidate.officialWebsiteUrl) : undefined,
+        tags: candidate.tags && candidate.tags.length > 0 ? candidate.tags : undefined,
+        updatedAt: new Date().toISOString(),
+      };
+
+      await saveCareerProjectToFirestore(newProject);
+      setCareerProjects((prev) => [newProject, ...prev]);
+      recordAuditLog({
+        userEmail: currentUserEmail,
+        role: 'owner',
+        actionType: 'edit_career_project',
+        details: `Approved scanned project "${newProject.title}" (${newProject.category})`
+      }).catch(() => {});
+      showToast(`Added "${newProject.title}" to Projects Hub!`);
+      return true;
+    } catch (err: any) {
+      console.error('Could not save approved scanned project:', err);
+      showToast(`Could not add project: ${err?.message || 'Please try again.'}`);
+      return false;
+    }
+  };
+
+  // Owner-Only: Directly approve and save a scanned Fan Club OR attach a Fan Club Event to a Fan Club
+  const handleApproveScannedFanClub = async (
+    candidate: ScannedFanClubCandidate,
+    targetClubId?: string
+  ): Promise<boolean> => {
+    if (!isOwner) return false;
+    try {
+      const cleanPhotos = (candidate.posterUrls || [])
+        .map((u) => normalizeExternalUrl(u))
+        .filter(Boolean);
+
+      if (candidate.entryType === 'club_event' && candidate.clubEvent) {
+        const ev = candidate.clubEvent;
+        const newClubEvent: FanClubEvent = {
+          id: `fcev-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          title: ev.title.trim(),
+          category: ev.category || 'other',
+          date: ev.date,
+          endDate: ev.endDate && ev.endDate > ev.date ? ev.endDate : undefined,
+          time: ev.time?.trim() || undefined,
+          location: ev.location?.trim() || undefined,
+          locationUrl: ev.locationUrl ? normalizeExternalUrl(ev.locationUrl) : undefined,
+          description: (ev.description || '').trim() || undefined,
+          link: ev.link ? normalizeExternalUrl(ev.link) : undefined,
+          donationUrl: ev.donationUrl ? normalizeExternalUrl(ev.donationUrl) : undefined,
+          hasFundraisingGoal: Boolean(ev.hasFundraisingGoal),
+          targetAmount: ev.hasFundraisingGoal ? ev.targetAmount : undefined,
+          currentAmount: ev.hasFundraisingGoal ? ev.currentAmount : undefined,
+          currency: ev.hasFundraisingGoal ? ev.currency || 'THB' : undefined,
+          posterUrl: cleanPhotos[0] || undefined,
+          photos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
+          photoAspect: 'auto',
+        };
+
+        const existingClub = targetClubId ? fanClubs.find((c) => c.id === targetClubId) : undefined;
+        if (existingClub) {
+          const updatedClub: FanClub = {
+            ...existingClub,
+            events: [newClubEvent, ...(existingClub.events || [])],
+            updatedAt: new Date().toISOString(),
+          };
+          await saveFanClubToFirestore(updatedClub);
+          setFanClubs((prev) => prev.map((c) => (c.id === updatedClub.id ? updatedClub : c)));
+          recordAuditLog({
+            userEmail: currentUserEmail,
+            role: 'owner',
+            actionType: 'edit_fan_club',
+            details: `Approved scanned fan club event "${newClubEvent.title}" under "${updatedClub.name}"`
+          }).catch(() => {});
+          showToast(`Added "${newClubEvent.title}" to ${updatedClub.name}!`);
+          return true;
+        }
+
+        // Create a new Fan Club with this event attached
+        const clubInfo = candidate.club;
+        const newClub: FanClub = {
+          id: `fc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          name: (ev.clubName || clubInfo.name || 'New Fan Club').trim(),
+          actor: clubInfo.actor || 'everyone',
+          countryCode: (clubInfo.countryCode || 'GLOBAL').toUpperCase(),
+          countryName: clubInfo.countryName || 'Global / International',
+          city: clubInfo.city?.trim() || undefined,
+          flagEmoji: clubInfo.flagEmoji || '🌐',
+          description: (clubInfo.description || '').trim(),
+          handle: (ev.clubHandle || clubInfo.handle || '').trim() || undefined,
+          bannerUrl: cleanPhotos[0] || undefined,
+          bannerFit: 'contain',
+          socials: (clubInfo.socials || [])
+            .map((s) => ({ ...s, url: normalizeExternalUrl(s.url) }))
+            .filter((s) => Boolean(s.url)),
+          hashtags: clubInfo.hashtags?.trim() || undefined,
+          tags: clubInfo.tags && clubInfo.tags.length > 0 ? clubInfo.tags : undefined,
+          events: [newClubEvent],
+          updatedAt: new Date().toISOString(),
+        };
+        await saveFanClubToFirestore(newClub);
+        setFanClubs((prev) => [newClub, ...prev]);
+        recordAuditLog({
+          userEmail: currentUserEmail,
+          role: 'owner',
+          actionType: 'edit_fan_club',
+          details: `Created fan club "${newClub.name}" with scanned event "${newClubEvent.title}"`
+        }).catch(() => {});
+        showToast(`Created "${newClub.name}" with event "${newClubEvent.title}"!`);
+        return true;
+      }
+
+      // Standard Fan Club Directory entry
+      const clubInfo = candidate.club;
+      const newClub: FanClub = {
+        id: `fc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name: clubInfo.name.trim(),
+        actor: clubInfo.actor || 'everyone',
+        countryCode: (clubInfo.countryCode || 'GLOBAL').toUpperCase(),
+        countryName: clubInfo.countryName || 'Global / International',
+        city: clubInfo.city?.trim() || undefined,
+        flagEmoji: clubInfo.flagEmoji || '🌐',
+        description: (clubInfo.description || '').trim(),
+        handle: clubInfo.handle?.trim() || undefined,
+        bannerUrl: cleanPhotos[0] || undefined,
+        bannerFit: 'contain',
+        socials: (clubInfo.socials || [])
+          .map((s) => ({ ...s, url: normalizeExternalUrl(s.url) }))
+          .filter((s) => Boolean(s.url)),
+        hashtags: clubInfo.hashtags?.trim() || undefined,
+        tags: clubInfo.tags && clubInfo.tags.length > 0 ? clubInfo.tags : undefined,
+        events: [],
+        updatedAt: new Date().toISOString(),
+      };
+      await saveFanClubToFirestore(newClub);
+      setFanClubs((prev) => [newClub, ...prev]);
+      recordAuditLog({
+        userEmail: currentUserEmail,
+        role: 'owner',
+        actionType: 'edit_fan_club',
+        details: `Approved scanned fan club "${newClub.name}" (${newClub.countryName})`
+      }).catch(() => {});
+      showToast(`Added "${newClub.name}" to Fan Clubs Directory!`);
+      return true;
+    } catch (err: any) {
+      console.error('Could not save approved scanned fan club:', err);
+      showToast(`Could not save fan club: ${err?.message || 'Please try again.'}`);
+      return false;
+    }
+  };
+
+  // Owner-Only: Directly approve and save a scanned Food Support project to Cloud Firestore
+  const handleApproveScannedFoodSupport = async (
+    candidate: ScannedFoodSupportCandidate
+  ): Promise<boolean> => {
+    if (!isOwner) return false;
+    try {
+      const cleanPhotos = (candidate.proofPhotos || [])
+        .map((u) => normalizeExternalUrl(u))
+        .filter(Boolean);
+      const proofMedia: ProofMedia[] = cleanPhotos.map((url, idx) => ({
+        id: `pm-${Date.now()}-${idx}`,
+        type: 'image',
+        url,
+      }));
+
+      const newFoodProject: FoodSupportProject = {
+        id: `food-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        title: candidate.title.trim(),
+        actor: candidate.actor || 'everyone',
+        supportType: candidate.supportType || 'food_truck',
+        customSupportType:
+          candidate.supportType === 'other' ? candidate.customSupportType?.trim() || undefined : undefined,
+        status: candidate.status || 'open',
+        eventName: candidate.eventName?.trim() || undefined,
+        eventDate: candidate.eventDate?.trim() || undefined,
+        location: candidate.location?.trim() || undefined,
+        countryCode: (candidate.countryCode || 'TH').toUpperCase(),
+        countryName: candidate.countryName || 'Thailand',
+        flagEmoji: candidate.flagEmoji || '🇹🇭',
+        organizerName: (candidate.organizerName || 'Fan Support Team').trim(),
+        organizerContactUrl: candidate.organizerContactUrl
+          ? normalizeExternalUrl(candidate.organizerContactUrl)
+          : undefined,
+        description: (candidate.description || '').trim(),
+        targetAmount: Number.isFinite(candidate.targetAmount) ? candidate.targetAmount : 0,
+        currentAmount: Number.isFinite(candidate.currentAmount) ? candidate.currentAmount : 0,
+        currency: (candidate.currency || 'THB').trim(),
+        donationUrl: candidate.donationUrl ? normalizeExternalUrl(candidate.donationUrl) : undefined,
+        announcementUrl: candidate.announcementUrl ? normalizeExternalUrl(candidate.announcementUrl) : undefined,
+        deadline: candidate.deadline?.trim() || undefined,
+        proofMedia,
+        deliveryNotes: candidate.deliveryNotes?.trim() || undefined,
+        hashtags: candidate.hashtags?.trim() || undefined,
+        tags: candidate.tags && candidate.tags.length > 0 ? candidate.tags : undefined,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      await saveFoodProjectToFirestore(newFoodProject);
+      setFoodProjects((prev) => [newFoodProject, ...prev]);
+      recordAuditLog({
+        userEmail: currentUserEmail,
+        role: 'owner',
+        actionType: 'edit_food_project',
+        details: `Approved scanned food support project "${newFoodProject.title}" by ${newFoodProject.organizerName}`
+      }).catch(() => {});
+      showToast(`Added "${newFoodProject.title}" to Food Support!`);
+      return true;
+    } catch (err: any) {
+      console.error('Could not save approved scanned food support project:', err);
+      showToast(`Could not add food support project: ${err?.message || 'Please try again.'}`);
       return false;
     }
   };
@@ -7895,12 +8161,30 @@ export default function App() {
               {isOwner ? (
                 <>
                   <button
-                    onClick={() => setScheduleScannerModalOpen(true)}
+                    onClick={() =>
+                      openOwnerScanner(
+                        activeTab === 'projects'
+                          ? 'projects'
+                          : activeTab === 'fanhub'
+                            ? fanHubSubTab === 'foodsupport'
+                              ? 'food_support'
+                              : 'fanclubs'
+                            : 'schedules'
+                      )
+                    }
                     className="inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs border border-emerald-500/80 transition-all cursor-pointer active:scale-95"
-                    title="Owner Only: Search live web & GMMTV announcements for new Jimmy, Sea & Avocean schedules"
+                    title="Owner Only: Search live web or paste X/IG/FB links to add Schedules, Projects, Fan Clubs & Food Support"
                   >
                     <Radar className="w-3.5 h-3.5" />
-                    <span>Check New Schedules</span>
+                    <span>
+                      {activeTab === 'projects'
+                        ? 'Check New Projects'
+                        : activeTab === 'fanhub'
+                          ? fanHubSubTab === 'foodsupport'
+                            ? 'Check New Food Support'
+                            : 'Check New Fan Clubs'
+                          : 'Check New Schedules'}
+                    </span>
                   </button>
 
                   <button
@@ -9637,6 +9921,7 @@ export default function App() {
           onSelectTranslationLang={handleSelectTranslationLang}
           onSaveProject={handleSaveCareerProject}
           onDeleteProject={handleDeleteCareerProject}
+          onOpenOwnerScanner={isOwner ? () => openOwnerScanner('projects') : undefined}
           showToast={showToast}
         />
       ) : activeTab === 'appreciation' ? (
@@ -9683,6 +9968,7 @@ export default function App() {
           onDeleteFanClub={handleDeleteFanClub}
           onSaveFoodProject={handleSaveFoodProject}
           onDeleteFoodProject={handleDeleteFoodProject}
+          onOpenOwnerScanner={isOwner ? (sec) => openOwnerScanner(sec) : undefined}
           showToast={showToast}
           activeMemberIds={activeMemberIds}
         />
@@ -15207,10 +15493,17 @@ export default function App() {
           onClose={() => setScheduleScannerModalOpen(false)}
           ownerEmail={currentAccount?.email || currentUserEmail}
           ownerPassword={currentAccount?.password}
+          initialSection={scannerInitialSection}
           currentMonthDate={currentMonthDate}
           existingEvents={events}
+          existingProjects={careerProjects}
+          existingFanClubs={fanClubs}
+          existingFoodProjects={foodProjects}
           onApproveCandidate={handleApproveScannedEvent}
           onEditCandidate={openAddEventModalWithDraft}
+          onApproveProject={handleApproveScannedProject}
+          onApproveFanClub={handleApproveScannedFanClub}
+          onApproveFoodSupport={handleApproveScannedFoodSupport}
         />
       )}
 

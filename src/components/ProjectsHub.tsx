@@ -48,7 +48,8 @@ import {
   ArrowDown,
   ArrowUpDown,
   Copy,
-  AlertTriangle
+  AlertTriangle,
+  Radar
 } from 'lucide-react';
 import type { CareerProject, ProjectCategory, ProjectArtist, ProjectStatus, ProjectLink, ActorProfile } from '../types/projects';
 import { PROJECT_CATEGORIES, getProjectChronologicalScore } from '../types/projects';
@@ -157,6 +158,7 @@ interface ProjectsHubProps {
   onSelectTranslationLang?: (lang: string) => void;
   onSaveProject: (project: CareerProject) => void;
   onDeleteProject: (projectId: string) => void;
+  onOpenOwnerScanner?: () => void;
   showToast: (msg: string) => void;
 }
 
@@ -175,6 +177,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   onSelectTranslationLang,
   onSaveProject,
   onDeleteProject,
+  onOpenOwnerScanner,
   showToast
 }) => {
   // Member Filters State (All Member / Jimmy / Sea / Avocean)
@@ -2494,18 +2497,31 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             </p>
           </div>
 
-          {/* Right Action: Admin Add Button */}
-          {canEdit && (
+          {/* Right Action: Owner Scanner + Admin Add Button */}
+          {(canEdit || (isOwner && onOpenOwnerScanner)) && (
             <div className="shrink-0 self-start md:self-auto flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={openAddModal}
-                style={{ backgroundColor: currentAccent.colorHex }}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold text-white shadow-xs hover:opacity-95 cursor-pointer active:scale-95 transition-all"
-              >
-                <Plus className="w-4 h-4 stroke-[2.5]" />
-                <span>Add Project</span>
-              </button>
+              {isOwner && onOpenOwnerScanner && (
+                <button
+                  type="button"
+                  onClick={onOpenOwnerScanner}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs border border-emerald-500/80 cursor-pointer active:scale-95 transition-all"
+                  title="Owner Only: Auto-scan web or paste X/IG/YouTube links to add new Projects"
+                >
+                  <Radar className="w-3.5 h-3.5" />
+                  <span>Check New Projects</span>
+                </button>
+              )}
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={openAddModal}
+                  style={{ backgroundColor: currentAccent.colorHex }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold text-white shadow-xs hover:opacity-95 cursor-pointer active:scale-95 transition-all"
+                >
+                  <Plus className="w-4 h-4 stroke-[2.5]" />
+                  <span>Add Project</span>
+                </button>
+              )}
             </div>
           )}
         </div>

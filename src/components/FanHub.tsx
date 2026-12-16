@@ -41,7 +41,8 @@ import {
   Mail,
   ChevronUp,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Radar
 } from 'lucide-react';
 import type {
   FanClub,
@@ -396,6 +397,7 @@ interface FanHubProps {
   onDeleteFanClub: (clubId: string) => void;
   onSaveFoodProject: (project: FoodSupportProject) => void;
   onDeleteFoodProject: (projectId: string) => void;
+  onOpenOwnerScanner?: (section: 'fanclubs' | 'food_support') => void;
   showToast: (msg: string) => void;
   activeMemberIds?: string[];
 }
@@ -420,6 +422,7 @@ export const FanHub: React.FC<FanHubProps> = ({
   onDeleteFanClub,
   onSaveFoodProject,
   onDeleteFoodProject,
+  onOpenOwnerScanner,
   showToast,
   activeMemberIds
 }) => {
@@ -1513,6 +1516,19 @@ export const FanHub: React.FC<FanHubProps> = ({
                 </option>
               </select>
 
+              {/* Owner-Only Scanner Button for Fan Clubs & Fan Club Events */}
+              {isOwner && onOpenOwnerScanner && (
+                <button
+                  type="button"
+                  onClick={() => onOpenOwnerScanner('fanclubs')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs border border-emerald-500/80 cursor-pointer shrink-0 transition-all active:scale-95"
+                  title="Owner Only: Auto-scan web or paste X/IG/FB links to add Fan Clubs or Fan Club Events"
+                >
+                  <Radar className="w-3.5 h-3.5" />
+                  <span>Check New Fan Clubs</span>
+                </button>
+              )}
+
               {/* Add Club Button (Owner or authorized admin) */}
               {(canAddClub !== undefined ? canAddClub : isOwner) && (
                 <button
@@ -2485,6 +2501,19 @@ export const FanHub: React.FC<FanHubProps> = ({
                 ))}
               </div>
 
+
+              {/* Owner-Only Scanner Button for Food Support Projects */}
+              {isOwner && onOpenOwnerScanner && (
+                <button
+                  type="button"
+                  onClick={() => onOpenOwnerScanner('food_support')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs border border-emerald-500/80 cursor-pointer shrink-0 transition-all active:scale-95"
+                  title="Owner Only: Auto-scan web or paste X/IG/FB links to add Food Support & Gifting projects"
+                >
+                  <Radar className="w-3.5 h-3.5" />
+                  <span>Check New Food Support</span>
+                </button>
+              )}
 
               {/* Add Project Button (Owner or authorized admin) */}
               {(canAddFoodProject !== undefined ? canAddFoodProject : isOwner) && (
