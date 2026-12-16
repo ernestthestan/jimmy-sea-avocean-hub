@@ -2533,6 +2533,7 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
   const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
   const [scheduleScannerModalOpen, setScheduleScannerModalOpen] = useState<boolean>(false);
+  const [showPurchasingTimelines, setShowPurchasingTimelines] = useState<boolean>(true);
   const [scannerInitialSection, setScannerInitialSection] = useState<ScannerTargetSection>('schedules');
   const openOwnerScanner = (section: ScannerTargetSection = 'schedules') => {
     setScannerInitialSection(section);
@@ -8872,42 +8873,63 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Option 3: Compact Purchasing Timelines Strip for Current Month (always visible; blank list when none) */}
+              {/* Option 3: Compact Purchasing Timelines Strip for Current Month (expanded by default, collapsible) */}
               <div className={`mb-4 sm:mb-5 rounded-2xl bg-gradient-to-r ${currentAccent.boxBg} border ${currentAccent.boxBorder} px-3 py-2.5 sm:px-3.5 sm:py-3 transition-colors`}>
-                <div className={`flex items-center justify-between gap-2 flex-wrap ${monthPurchasingPeriods.length > 0 ? 'mb-1.5' : ''}`}>
+                <div className={`flex items-center justify-between gap-2 flex-wrap ${showPurchasingTimelines && monthPurchasingPeriods.length > 0 ? 'mb-1.5' : ''}`}>
                   <div className={`flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider ${currentAccent.boxHeading}`}>
                     <ShoppingBag className={`w-3.5 h-3.5 ${currentAccent.boxIcon} shrink-0`} />
                     <span>Purchasing Timelines · {MONTHS[currentMonthDate.getMonth()]}</span>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <div className="inline-flex items-center gap-2 flex-wrap text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                        <span>Active</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-yellow-400 ring-1 ring-yellow-500/40" />
-                        <span>Upcoming</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-orange-500" />
-                        <span>Almost Done</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-red-500" />
-                        <span>Sold Out</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Crown className="w-3 h-3 text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80 shrink-0" />
-                        <span>Winner Announcement</span>
-                      </span>
-                    </div>
+                    {showPurchasingTimelines && (
+                      <div className="inline-flex items-center gap-2 flex-wrap text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                          <span>Active</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-yellow-400 ring-1 ring-yellow-500/40" />
+                          <span>Upcoming</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-orange-500" />
+                          <span>Almost Done</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-red-500" />
+                          <span>Sold Out</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Crown className="w-3 h-3 text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80 shrink-0" />
+                          <span>Winner Announcement</span>
+                        </span>
+                      </div>
+                    )}
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${currentAccent.boxPill}`}>
                       {monthPurchasingPeriods.length} {monthPurchasingPeriods.length === 1 ? 'campaign' : 'campaigns'}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowPurchasingTimelines((prev) => !prev)}
+                      aria-expanded={showPurchasingTimelines}
+                      className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2.5 py-0.5 rounded-full bg-white/85 dark:bg-slate-800/80 hover:bg-white dark:hover:bg-slate-700 text-[#1A3668] dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+                      title={showPurchasingTimelines ? 'Hide purchasing timelines' : 'Show purchasing timelines'}
+                    >
+                      {showPurchasingTimelines ? (
+                        <>
+                          <span>Hide</span>
+                          <ChevronUp className="w-3 h-3" />
+                        </>
+                      ) : (
+                        <>
+                          <span>Show</span>
+                          <ChevronDown className="w-3 h-3" />
+                        </>
+                      )}
+                    </button>
                   </div>
                 </div>
-                {monthPurchasingPeriods.length > 0 && (
+                {showPurchasingTimelines && monthPurchasingPeriods.length > 0 && (
                   <div className="flex flex-col gap-1.5">
                     {monthPurchasingPeriods.map((ev) => {
                       const phase = getPurchasingTimelinePhase(ev);
@@ -8991,10 +9013,10 @@ export default function App() {
                 )}
               </div>
 
-              {/* Bordered Calendar Grid */}
+              {/* Bordered Calendar Grid (Horizontal row borders only, no vertical lines) */}
               <div className="rounded-2xl sm:rounded-3xl border border-slate-200/90 dark:border-slate-700/80 overflow-hidden bg-white/80 dark:bg-slate-900/40 shadow-2xs">
                 {/* Weekdays Grid */}
-                <div className="grid grid-cols-7 divide-x divide-slate-200/80 dark:divide-slate-700/70 border-b border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-800/60 text-center text-[11px] sm:text-sm md:text-base font-black text-[#526586] dark:text-slate-400">
+                <div className="grid grid-cols-7 border-b border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-800/60 text-center text-[11px] sm:text-sm md:text-base font-black text-[#526586] dark:text-slate-400">
                   {WEEKDAYS.map((d) => (
                     <div key={d} className="py-2 sm:py-2.5 uppercase tracking-wider">
                       {d}
@@ -9005,7 +9027,7 @@ export default function App() {
                 {/* Days Grid */}
                 <div className="flex flex-col divide-y divide-slate-200/80 dark:divide-slate-700/70">
                   {displayedWeeks.map((week, wIdx) => (
-                    <div key={wIdx} className="grid grid-cols-7 items-stretch divide-x divide-slate-200/80 dark:divide-slate-700/70">
+                    <div key={wIdx} className="grid grid-cols-7 items-stretch">
                       {week.map((cell, cIdx) => {
                         if (!cell) {
                           return (
