@@ -42,7 +42,7 @@ import {
   ChevronUp,
   ChevronLeft,
   ChevronRight,
-  Radar
+  Link2
 } from 'lucide-react';
 import type {
   FanClub,
@@ -1521,11 +1521,11 @@ export const FanHub: React.FC<FanHubProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenOwnerScanner('fanclubs')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs border border-emerald-500/80 cursor-pointer shrink-0 transition-all active:scale-95"
-                  title="Owner Only: Auto-scan web or paste X/IG/FB links to add Fan Clubs or Fan Club Events"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white bg-sky-600 hover:bg-sky-700 shadow-xs border border-sky-500/80 cursor-pointer shrink-0 transition-all active:scale-95"
+                  title="Owner Only: Paste X/IG/webpage links to auto-extract Fan Clubs or Fan Club Events for free"
                 >
-                  <Radar className="w-3.5 h-3.5" />
-                  <span>Check New Fan Clubs</span>
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Paste Fan Club Links</span>
                 </button>
               )}
 
@@ -2507,11 +2507,11 @@ export const FanHub: React.FC<FanHubProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenOwnerScanner('food_support')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs border border-emerald-500/80 cursor-pointer shrink-0 transition-all active:scale-95"
-                  title="Owner Only: Auto-scan web or paste X/IG/FB links to add Food Support & Gifting projects"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white bg-sky-600 hover:bg-sky-700 shadow-xs border border-sky-500/80 cursor-pointer shrink-0 transition-all active:scale-95"
+                  title="Owner Only: Paste X/IG/webpage links to auto-extract Food Support & Gifting projects for free"
                 >
-                  <Radar className="w-3.5 h-3.5" />
-                  <span>Check New Food Support</span>
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Paste Food Support Links</span>
                 </button>
               )}
 

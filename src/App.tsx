@@ -78,7 +78,7 @@ import {
   RefreshCw,
   Heart,
   ShoppingBag,
-  Radar
+  Link2
 } from 'lucide-react';
 import {
   testFirestoreConnection,
@@ -4668,6 +4668,11 @@ export default function App() {
         })
         .filter((wl): wl is { id: string; label: string; platform: string | undefined; url: string } => Boolean(wl));
 
+      const isBrandProject =
+        candidate.category === 'owned_brands' || candidate.category === 'partner_brands';
+      const cleanAvatarUrl = candidate.avatarUrl ? normalizeExternalUrl(candidate.avatarUrl) : '';
+      const cleanBannerUrl = candidate.bannerUrl ? normalizeExternalUrl(candidate.bannerUrl) : '';
+
       const newProject: CareerProject = {
         id: `proj-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         title: candidate.title.trim(),
@@ -4685,7 +4690,9 @@ export default function App() {
         episodeCount: candidate.episodeCount?.trim() || undefined,
         platform: candidate.platform?.trim() || undefined,
         description: (candidate.description || '').trim(),
-        imageUrl: cleanPhotos[0] || '',
+        avatarUrl: cleanAvatarUrl || undefined,
+        bannerUrl: cleanBannerUrl || undefined,
+        imageUrl: isBrandProject ? (cleanBannerUrl || cleanPhotos[0] || '') : (cleanPhotos[0] || ''),
         mediaPhotos: cleanPhotos.length > 0 ? cleanPhotos : undefined,
         mediaFit: 'contain',
         primaryLink: candidate.primaryLink ? normalizeExternalUrl(candidate.primaryLink) : undefined,
@@ -8173,18 +8180,18 @@ export default function App() {
                             : 'schedules'
                       )
                     }
-                    className="inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs border border-emerald-500/80 transition-all cursor-pointer active:scale-95"
-                    title="Owner Only: Search live web or paste X/IG/FB links to add Schedules, Projects, Fan Clubs & Food Support"
+                    className="inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1.5 rounded-full bg-sky-600 hover:bg-sky-700 text-white shadow-xs border border-sky-500/80 transition-all cursor-pointer active:scale-95"
+                    title="Owner Only: Paste X/IG/YouTube/web links to auto-extract Schedules, Projects, Fan Clubs & Food Support for free"
                   >
-                    <Radar className="w-3.5 h-3.5" />
+                    <Link2 className="w-3.5 h-3.5" />
                     <span>
                       {activeTab === 'projects'
-                        ? 'Check New Projects'
+                        ? 'Paste Project Links'
                         : activeTab === 'fanhub'
                           ? fanHubSubTab === 'foodsupport'
-                            ? 'Check New Food Support'
-                            : 'Check New Fan Clubs'
-                          : 'Check New Schedules'}
+                            ? 'Paste Food Support Links'
+                            : 'Paste Fan Club Links'
+                          : 'Paste Schedule Links'}
                     </span>
                   </button>
 

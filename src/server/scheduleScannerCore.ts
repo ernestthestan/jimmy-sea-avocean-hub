@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 
 export interface FirebaseAppletConfig {
   projectId?: string;
@@ -10,6 +10,8 @@ export interface ApiHandlerResult {
   status: number;
   payload: Record<string, unknown>;
 }
+
+export type ScannerTargetSection = 'schedules' | 'projects' | 'fanclubs' | 'food_support';
 
 // Web-Crypto constant-time SHA-256 comparison (works identically in Node 20+ and Cloudflare Workers)
 async function safeEqualSecret(a: string, b: string): Promise<boolean> {
@@ -68,7 +70,7 @@ async function verifyOwnerAccountServerSide(
     const role = docData?.fields?.role?.stringValue || '';
     const storedPassword = docData?.fields?.password?.stringValue || '';
     if (role !== 'owner' || !storedPassword) {
-      return { ok: false, reason: 'Only the Hub Owner can run automatic schedule scans.' };
+      return { ok: false, reason: 'Only the Hub Owner can extract links into the hub.' };
     }
     const passwordMatches = await safeEqualSecret(password, storedPassword);
     if (!passwordMatches) {
@@ -81,9 +83,9 @@ async function verifyOwnerAccountServerSide(
   }
 }
 
-// Per-IP rate limiter for Owner schedule scanner (max 8 scans per 10 minutes)
+// Per-IP rate limiter for Owner link extractor (max 30 extractions per 10 minutes — free & fast)
 const SCAN_RATE_WINDOW_MS = 10 * 60 * 1000;
-const SCAN_RATE_MAX_REQUESTS = 8;
+const SCAN_RATE_MAX_REQUESTS = 30;
 const scanRateLimiter = new Map<string, number[]>();
 
 function checkScanRateLimit(clientKey: string): { allowed: boolean; retryAfterSec?: number } {
@@ -155,10 +157,7 @@ function sanitizePublicWebUrl(raw: unknown): string {
 function getBangkokTodayKey(): string {
   const bkkMs = Date.now() + 7 * 60 * 60 * 1000;
   const d = new Date(bkkMs);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
 function addDaysToDateKey(dateKey: string, days: number): string {
@@ -167,143 +166,41 @@ function addDaysToDateKey(dateKey: string, days: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
-const THAI_SHORT_MONTHS = [
-  'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
-  'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
-];
-
-const THAI_FULL_MONTHS = [
-  'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
-  'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม',
-];
-
-function buildThaiWindowMonthHints(windowStart: string, windowEnd: string): string {
-  const [sy, sm] = windowStart.split('-').map(Number);
-  const [ey, em] = windowEnd.split('-').map(Number);
-  if (!sy || !sm || !ey || !em) return 'ธ.ค. 69, ม.ค. 70';
-  const hints: string[] = [];
-  let y = sy;
-  let m = sm;
-  for (let guard = 0; guard < 4 && (y < ey || (y === ey && m <= em)); guard++) {
-    const beFull = y + 543;
-    const beShort = String(beFull).slice(-2);
-    hints.push(`"${THAI_SHORT_MONTHS[m - 1]} ${beShort}"`, `"${THAI_FULL_MONTHS[m - 1]} ${beFull}"`);
-    m += 1;
-    if (m > 12) {
-      m = 1;
-      y += 1;
-    }
-  }
-  return hints.join(', ');
+function daysBetweenDateKeys(a: string, b: string): number {
+  const [ay, am, ad] = a.split('-').map(Number);
+  const [by, bm, bd] = b.split('-').map(Number);
+  const msA = Date.UTC(ay, am - 1, ad);
+  const msB = Date.UTC(by, bm - 1, bd);
+  return Math.abs(Math.round((msA - msB) / (24 * 60 * 60 * 1000)));
 }
 
-function extractJsonObject(rawText: string): any | null {
-  const cleaned = rawText
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      try {
-        return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
-      } catch {
-        return null;
-      }
-    }
+function signedDaysDiff(fromKey: string, toKey: string): number {
+  const [ay, am, ad] = fromKey.split('-').map(Number);
+  const [by, bm, bd] = toKey.split('-').map(Number);
+  return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / (24 * 60 * 60 * 1000));
+}
+
+function formatDateKey(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 2018 || year > 2035 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
     return null;
   }
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
-
-const VALID_SCAN_CATEGORIES = new Set([
-  'Event',
-  'Fan Meeting',
-  'Live',
-  'Series',
-  'Concert',
-  'Brand Event',
-  'TV Show',
-  'Release',
-]);
-
-const VALID_SCAN_MEMBERS = new Set(['jimmy', 'sea', 'avocean']);
-
-export type ScannerTargetSection = 'schedules' | 'projects' | 'fanclubs' | 'food_support';
-
-const VALID_PROJECT_CATEGORIES = new Set([
-  'shows',
-  'guest_appearances',
-  'movies',
-  'music_videos',
-  'partner_brands',
-  'owned_brands',
-]);
-
-const VALID_PROJECT_ARTISTS = new Set(['jimmysea', 'jimmy', 'sea', 'avocean']);
-
-const VALID_PROJECT_STATUSES = new Set(['released', 'upcoming', 'ongoing', 'active', 'guest']);
-
-const VALID_CLUB_ACTORS = new Set([
-  'duo',
-  'everyone',
-  'jimmysea',
-  'jimmy',
-  'sea',
-  'avocean',
-  'jimmy_avocean',
-  'sea_avocean',
-]);
-
-const VALID_SOCIAL_PLATFORMS = new Set([
-  'x',
-  'instagram',
-  'threads',
-  'tiktok',
-  'facebook',
-  'line',
-  'line_openchat',
-  'whatsapp',
-  'telegram',
-  'discord',
-  'youtube',
-  'weibo',
-  'web',
-  'email',
-]);
-
-const VALID_FANCLUB_EVENT_CATEGORIES = new Set([
-  'cup_sleeve',
-  'donation_drive',
-  'watch_party',
-  'gathering',
-  'concert_support',
-  'charity',
-  'exhibit',
-  'birthday',
-  'other',
-]);
-
-const VALID_SUPPORT_TYPES = new Set([
-  'food_truck',
-  'coffee_cart',
-  'snack_boxes',
-  'flower_stand',
-  'custom_cake',
-  'gifting',
-  'led_billboard',
-  'other',
-]);
-
-const VALID_FOOD_STATUSES = new Set(['open', 'reached', 'delivered']);
 
 interface HydratedSocialThread {
   sourceUrl: string;
-  platform: 'x' | 'instagram' | 'youtube';
+  platform: 'x' | 'instagram' | 'youtube' | 'web';
   authorHandle: string;
+  authorName?: string;
+  authorAvatarUrl?: string;
+  authorBannerUrl?: string;
+  pageTitle?: string;
+  postedDateBkk?: string;
   parts: Array<{
+    id?: string;
     url: string;
     text: string;
     photos: string[];
@@ -315,6 +212,27 @@ interface HydratedSocialThread {
 
 const X_STATUS_URL_REGEX =
   /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/([A-Za-z0-9_]{1,30})\/status\/(\d{5,25})(?:[/?#].*)?$/i;
+
+const X_PROFILE_URL_REGEX =
+  /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/([A-Za-z0-9_]{1,30})\/?(?:[?#].*)?$/i;
+
+const X_RESERVED_PATHS = new Set([
+  'home',
+  'explore',
+  'search',
+  'notifications',
+  'messages',
+  'i',
+  'settings',
+  'compose',
+  'intent',
+  'hashtag',
+  'login',
+  'signup',
+  'tos',
+  'privacy',
+  'share',
+]);
 
 const INSTAGRAM_POST_URL_REGEX =
   /^https?:\/\/(?:www\.|m\.)?instagram\.com\/(?:[A-Za-z0-9._]{1,30}\/)?(?:p|reel|tv)\/([A-Za-z0-9_-]{5,30})(?:[/?#].*)?$/i;
@@ -339,6 +257,29 @@ function extractXStatusId(url: string): string | null {
   return match ? match[2] : null;
 }
 
+function extractXProfileHandle(url: string): string | null {
+  const match = url.trim().match(X_PROFILE_URL_REGEX);
+  if (!match) return null;
+  const handle = match[1];
+  if (X_RESERVED_PATHS.has(handle.toLowerCase())) return null;
+  return handle;
+}
+
+function upgradeXAvatarUrl(raw: unknown): string | undefined {
+  const clean = sanitizePublicWebUrl(raw);
+  if (!clean) return undefined;
+  return clean.replace(/_(?:normal|bigger|mini|200x200)(\.(?:jpg|jpeg|png|webp))(?=$|\?)/i, '_400x400$1');
+}
+
+function upgradeXBannerUrl(raw: unknown): string | undefined {
+  const clean = sanitizePublicWebUrl(raw);
+  if (!clean) return undefined;
+  if (/^https:\/\/pbs\.twimg\.com\/profile_banners\/\d+\/\d+\/?$/i.test(clean)) {
+    return `${clean.replace(/\/$/, '')}/1500x500`;
+  }
+  return clean;
+}
+
 function extractInstagramShortcode(url: string): string | null {
   const match = url.trim().match(INSTAGRAM_POST_URL_REGEX);
   return match ? match[1] : null;
@@ -347,43 +288,6 @@ function extractInstagramShortcode(url: string): string | null {
 function extractYouTubeVideoId(url: string): string | null {
   const match = url.trim().match(YOUTUBE_VIDEO_URL_REGEX);
   return match ? match[1] : null;
-}
-
-async function hydrateYouTubeVideo(rawUrl: string): Promise<HydratedSocialThread | null> {
-  const videoId = extractYouTubeVideoId(rawUrl);
-  if (!videoId) return null;
-  const canonicalUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
-  const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
-  const thumbMaxRes = `https://img.youtube.com/vi/${videoId}/maxresdefault.jpg`;
-  const thumbHq = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
-
-  try {
-    const resp = await fetch(oembedUrl, {
-      method: 'GET',
-      headers: { 'User-Agent': 'aistudio-build' },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!resp.ok) return null;
-    const json = (await resp.json()) as any;
-    const title = typeof json?.title === 'string' ? json.title.trim() : '';
-    const author = typeof json?.author_name === 'string' ? json.author_name.trim() : 'YouTube';
-    const oembedThumb = sanitizePublicWebUrl(json?.thumbnail_url);
-    const photos: string[] = [];
-    for (const candidate of [thumbMaxRes, oembedThumb, thumbHq]) {
-      if (candidate && !photos.includes(candidate)) photos.push(candidate);
-    }
-    const text = title ? `${title}\nChannel: ${author}\nURL: ${canonicalUrl}` : `YouTube video (${canonicalUrl})`;
-    return {
-      sourceUrl: canonicalUrl,
-      platform: 'youtube',
-      authorHandle: author,
-      parts: [{ url: canonicalUrl, text, photos }],
-      allPhotos: photos,
-      combinedText: text,
-    };
-  } catch {
-    return null;
-  }
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -444,12 +348,60 @@ async function resolveAllowlistedShortLink(rawShortUrl: string): Promise<string 
   }
 }
 
-function daysBetweenDateKeys(a: string, b: string): number {
-  const [ay, am, ad] = a.split('-').map(Number);
-  const [by, bm, bd] = b.split('-').map(Number);
-  const msA = Date.UTC(ay, am - 1, ad);
-  const msB = Date.UTC(by, bm - 1, bd);
-  return Math.abs(Math.round((msA - msB) / (24 * 60 * 60 * 1000)));
+async function resolveShortLinksInText(text: string): Promise<Array<{ shortUrl: string; resolvedUrl: string }>> {
+  const resolvedLinks: Array<{ shortUrl: string; resolvedUrl: string }> = [];
+  const urlMatches = text.match(/https?:\/\/[^\s<>"')]+/gi) || [];
+  const seenShort = new Set<string>();
+  for (const rawLink of urlMatches) {
+    if (resolvedLinks.length >= 4) break;
+    const cleanShort = rawLink.replace(/[.,;!?]+$/, '');
+    if (seenShort.has(cleanShort)) continue;
+    seenShort.add(cleanShort);
+    const dest = await resolveAllowlistedShortLink(cleanShort);
+    if (dest && dest !== cleanShort) {
+      resolvedLinks.push({ shortUrl: cleanShort, resolvedUrl: dest });
+    }
+  }
+  return resolvedLinks;
+}
+
+async function hydrateYouTubeVideo(rawUrl: string): Promise<HydratedSocialThread | null> {
+  const videoId = extractYouTubeVideoId(rawUrl);
+  if (!videoId) return null;
+  const canonicalUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+  const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
+  const thumbMaxRes = `https://img.youtube.com/vi/${videoId}/maxresdefault.jpg`;
+  const thumbHq = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+
+  try {
+    const resp = await fetch(oembedUrl, {
+      method: 'GET',
+      headers: { 'User-Agent': 'aistudio-build' },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as any;
+    const title = typeof json?.title === 'string' ? json.title.trim() : '';
+    const author = typeof json?.author_name === 'string' ? json.author_name.trim() : 'YouTube';
+    const oembedThumb = sanitizePublicWebUrl(json?.thumbnail_url);
+    const photos: string[] = [];
+    for (const candidate of [thumbMaxRes, oembedThumb, thumbHq]) {
+      if (candidate && !photos.includes(candidate)) photos.push(candidate);
+    }
+    const text = title ? `${title}\nChannel: ${author}\nURL: ${canonicalUrl}` : `YouTube video (${canonicalUrl})`;
+    return {
+      sourceUrl: canonicalUrl,
+      platform: 'youtube',
+      authorHandle: author,
+      authorName: author,
+      pageTitle: title || undefined,
+      parts: [{ url: canonicalUrl, text, photos }],
+      allPhotos: photos,
+      combinedText: text,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function hydrateXStatusThread(rawUrl: string): Promise<HydratedSocialThread | null> {
@@ -457,11 +409,15 @@ async function hydrateXStatusThread(rawUrl: string): Promise<HydratedSocialThrea
   if (!match) return null;
 
   const [, initialUser, initialId] = match;
-  const parts: Array<{ url: string; text: string; photos: string[] }> = [];
+  const parts: Array<{ id?: string; url: string; text: string; photos: string[] }> = [];
   const visitedIds = new Set<string>();
   let currentUser = initialUser;
   let currentId: string | null = initialId;
   let rootAuthorLower = initialUser.toLowerCase();
+  let authorName = '';
+  let authorAvatarUrl: string | undefined;
+  let authorBannerUrl: string | undefined;
+  let postedDateBkk: string | undefined;
 
   for (let depth = 0; depth < 5 && currentId && !visitedIds.has(currentId); depth++) {
     visitedIds.add(currentId);
@@ -483,6 +439,18 @@ async function hydrateXStatusThread(rawUrl: string): Promise<HydratedSocialThrea
           : currentUser;
       if (depth === 0) {
         rootAuthorLower = screenName.toLowerCase();
+        if (typeof tweet?.author?.name === 'string' && tweet.author.name.trim()) {
+          authorName = tweet.author.name.trim();
+        }
+        authorAvatarUrl = upgradeXAvatarUrl(tweet?.author?.avatar_url);
+        authorBannerUrl = upgradeXBannerUrl(tweet?.author?.banner_url);
+        if (typeof tweet.created_at === 'string' && tweet.created_at.trim()) {
+          const parsedMs = Date.parse(tweet.created_at);
+          if (Number.isFinite(parsedMs)) {
+            const bkk = new Date(parsedMs + 7 * 60 * 60 * 1000);
+            postedDateBkk = `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+          }
+        }
       } else if (screenName.toLowerCase() !== rootAuthorLower) {
         break;
       }
@@ -517,6 +485,7 @@ async function hydrateXStatusThread(rawUrl: string): Promise<HydratedSocialThrea
 
       const canonicalUrl = `https://x.com/${screenName}/status/${currentId}`;
       parts.unshift({
+        id: currentId,
         url: canonicalUrl,
         text: tweetText,
         photos: tweetPhotos,
@@ -552,20 +521,70 @@ async function hydrateXStatusThread(rawUrl: string): Promise<HydratedSocialThrea
   }
 
   const combinedText = parts
-    .map((p, idx) =>
-      parts.length > 1 ? `[Thread ${idx + 1}/${parts.length} - ${p.url}]\n${p.text}` : p.text
-    )
+    .map((p) => p.text)
     .filter(Boolean)
     .join('\n\n');
+
+  const resolvedLinks = await resolveShortLinksInText(combinedText);
 
   return {
     sourceUrl: parts[0].url,
     platform: 'x',
     authorHandle: rootAuthorLower,
+    ...(authorName ? { authorName } : {}),
+    ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
+    ...(authorBannerUrl ? { authorBannerUrl } : {}),
+    ...(postedDateBkk ? { postedDateBkk } : {}),
     parts,
     allPhotos,
     combinedText,
+    ...(resolvedLinks.length > 0 ? { resolvedLinks } : {}),
   };
+}
+
+async function hydrateXProfile(rawUrl: string): Promise<HydratedSocialThread | null> {
+  const handle = extractXProfileHandle(rawUrl);
+  if (!handle) return null;
+
+  const apiUrl = `https://api.fxtwitter.com/${encodeURIComponent(handle)}`;
+  try {
+    const resp = await fetch(apiUrl, {
+      method: 'GET',
+      headers: { 'User-Agent': 'aistudio-build' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as any;
+    const user = json?.user;
+    if (!user || typeof user !== 'object') return null;
+
+    const screenName =
+      typeof user.screen_name === 'string' && user.screen_name.trim()
+        ? user.screen_name.trim()
+        : handle;
+    const authorName = typeof user.name === 'string' && user.name.trim() ? user.name.trim() : screenName;
+    const authorAvatarUrl = upgradeXAvatarUrl(user.avatar_url);
+    const authorBannerUrl = upgradeXBannerUrl(user.banner_url);
+    const bio = typeof user.description === 'string' ? user.description.trim() : '';
+    const websiteUrl = sanitizePublicWebUrl(user?.website?.url);
+    const canonicalUrl = `https://x.com/${screenName}`;
+    const combinedText = [bio, websiteUrl ? `Website: ${websiteUrl}` : ''].filter(Boolean).join('\n\n');
+
+    return {
+      sourceUrl: canonicalUrl,
+      platform: 'x',
+      authorHandle: screenName.toLowerCase(),
+      authorName,
+      ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
+      ...(authorBannerUrl ? { authorBannerUrl } : {}),
+      pageTitle: authorName,
+      parts: [{ url: canonicalUrl, text: combinedText, photos: [] }],
+      allPhotos: [],
+      combinedText,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThread | null> {
@@ -577,6 +596,7 @@ async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThrea
 
   let authorHandle = '';
   let captionText = '';
+  let postedDateBkk: string | undefined;
   const photos: string[] = [];
 
   const pushPhoto = (u: unknown) => {
@@ -610,6 +630,15 @@ async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThrea
       const userMatch = html.match(/<a[^>]+class="[^"]*CaptionUsername[^"]*"[^>]*>([^<]+)<\/a>/i);
       if (userMatch?.[1]) {
         authorHandle = decodeHtmlEntities(userMatch[1]).trim().replace(/^@/, '');
+      }
+
+      const timeMatch = html.match(/<time[^>]+datetime="([^"]+)"/i);
+      if (timeMatch?.[1]) {
+        const ms = Date.parse(timeMatch[1]);
+        if (Number.isFinite(ms)) {
+          const bkk = new Date(ms + 7 * 60 * 60 * 1000);
+          postedDateBkk = `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+        }
       }
 
       const embedImgTags = [...html.matchAll(/<img[^>]+class="[^"]*EmbeddedMediaImage[^"]*"[^>]*>/gi)];
@@ -651,7 +680,7 @@ async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThrea
     // Fall through to Pass 2
   }
 
-  if (!captionText || photos.length === 0) {
+  if (!captionText || photos.length === 0 || !postedDateBkk) {
     try {
       const resp = await fetch(canonicalUrl, {
         method: 'GET',
@@ -663,20 +692,27 @@ async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThrea
       });
       if (resp.ok) {
         const html = await resp.text();
-        if (!captionText) {
-          const ogDesc =
-            html.match(/property="og:description"[^>]*content="([^"]*)"/i)?.[1] ||
-            html.match(/content="([^"]*)"[^>]*property="og:description"/i)?.[1] ||
-            '';
-          if (ogDesc) {
-            const decoded = decodeHtmlEntities(ogDesc).trim();
-            const metaMatch = decoded.match(/^[\d,.KMB]+\s+likes?,\s+[\d,.KMB]+\s+comments?\s+-\s+([A-Za-z0-9._]+)\s+on\s+[^:]+:\s*"([\s\S]*?)"\.?$/i);
-            if (metaMatch) {
-              if (!authorHandle) authorHandle = metaMatch[1];
-              captionText = metaMatch[2].trim();
-            } else {
-              captionText = decoded;
+        const ogDesc =
+          html.match(/property="og:description"[^>]*content="([^"]*)"/i)?.[1] ||
+          html.match(/content="([^"]*)"[^>]*property="og:description"/i)?.[1] ||
+          '';
+        if (ogDesc) {
+          const decoded = decodeHtmlEntities(ogDesc).trim();
+          const metaMatch = decoded.match(
+            /^[\d,.KMB]+\s+likes?,\s+[\d,.KMB]+\s+comments?\s+-\s+([A-Za-z0-9._]+)\s+on\s+([A-Za-z]+\s+\d{1,2},\s+\d{4}):\s*"([\s\S]*?)"\.?$/i
+          );
+          if (metaMatch) {
+            if (!authorHandle) authorHandle = metaMatch[1];
+            if (!postedDateBkk) {
+              const parsedMs = Date.parse(metaMatch[2]);
+              if (Number.isFinite(parsedMs)) {
+                const dt = new Date(parsedMs);
+                postedDateBkk = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+              }
             }
+            if (!captionText) captionText = metaMatch[3].trim();
+          } else if (!captionText) {
+            captionText = decoded;
           }
         }
         if (photos.length === 0) {
@@ -694,24 +730,13 @@ async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThrea
 
   if (!captionText && photos.length === 0) return null;
 
-  const resolvedLinks: Array<{ shortUrl: string; resolvedUrl: string }> = [];
-  const urlMatches = captionText.match(/https?:\/\/[^\s<>"')]+/gi) || [];
-  const seenShort = new Set<string>();
-  for (const rawLink of urlMatches) {
-    if (resolvedLinks.length >= 3) break;
-    const cleanShort = rawLink.replace(/[.,;!?]+$/, '');
-    if (seenShort.has(cleanShort)) continue;
-    seenShort.add(cleanShort);
-    const dest = await resolveAllowlistedShortLink(cleanShort);
-    if (dest && dest !== cleanShort) {
-      resolvedLinks.push({ shortUrl: cleanShort, resolvedUrl: dest });
-    }
-  }
+  const resolvedLinks = await resolveShortLinksInText(captionText);
 
   return {
     sourceUrl: canonicalUrl,
     platform: 'instagram',
     authorHandle: authorHandle || 'instagram',
+    ...(postedDateBkk ? { postedDateBkk } : {}),
     parts: [
       {
         url: canonicalUrl,
@@ -725,16 +750,540 @@ async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThrea
   };
 }
 
-function sanitizeOptionalDateKey(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : undefined;
+async function hydrateGenericWebPage(rawUrl: string): Promise<HydratedSocialThread | null> {
+  const safeUrl = sanitizePublicWebUrl(rawUrl);
+  if (!safeUrl) return null;
+
+  const host = new URL(safeUrl).hostname.replace(/^www\./i, '');
+  let pageTitle = '';
+  let description = '';
+  let siteName = host;
+  let postedDateBkk: string | undefined;
+  const photos: string[] = [];
+
+  const pushPhoto = (u: unknown) => {
+    const clean = sanitizePublicWebUrl(u);
+    if (clean && !photos.includes(clean) && photos.length < 8) photos.push(clean);
+  };
+
+  const fetchHtmlWithUA = async (ua: string): Promise<string | null> => {
+    try {
+      const resp = await fetch(safeUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: {
+          'User-Agent': ua,
+          'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!resp.ok) return null;
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) return null;
+      const html = await resp.text();
+      return html.slice(0, 120000);
+    } catch {
+      return null;
+    }
+  };
+
+  const isFacebook = /(?:facebook\.com|fb\.com|fb\.watch)/i.test(host);
+  const html =
+    (await fetchHtmlWithUA(
+      isFacebook
+        ? 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)'
+        : 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'
+    )) || (await fetchHtmlWithUA('curl/8.0'));
+
+  if (!html) return null;
+
+  const getMeta = (prop: string): string => {
+    const escaped = prop.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const r1 = new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]*content=["']([^"']*)["']`, 'i');
+    const r2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${escaped}["']`, 'i');
+    const raw = html.match(r1)?.[1] || html.match(r2)?.[1] || '';
+    return raw ? decodeHtmlEntities(raw).trim() : '';
+  };
+
+  pageTitle = getMeta('og:title') || getMeta('twitter:title') || decodeHtmlEntities(html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || '').trim();
+  description = getMeta('og:description') || getMeta('twitter:description') || getMeta('description');
+  siteName = getMeta('og:site_name') || host;
+
+  const ogImg = getMeta('og:image') || getMeta('twitter:image');
+  if (ogImg) pushPhoto(ogImg);
+
+  const pubTime = getMeta('article:published_time') || getMeta('og:updated_time');
+  if (pubTime) {
+    const ms = Date.parse(pubTime);
+    if (Number.isFinite(ms)) {
+      const bkk = new Date(ms + 7 * 60 * 60 * 1000);
+      postedDateBkk = `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+    }
+  }
+
+  const combinedText = [pageTitle, description].filter(Boolean).join('\n\n').trim();
+  if (!combinedText && photos.length === 0) return null;
+
+  const resolvedLinks = await resolveShortLinksInText(combinedText);
+
+  return {
+    sourceUrl: safeUrl,
+    platform: 'web',
+    authorHandle: siteName,
+    authorName: siteName,
+    pageTitle: pageTitle || undefined,
+    ...(postedDateBkk ? { postedDateBkk } : {}),
+    parts: [{ url: safeUrl, text: combinedText, photos }],
+    allPhotos: photos,
+    combinedText,
+    ...(resolvedLinks.length > 0 ? { resolvedLinks } : {}),
+  };
 }
 
-function sanitizeOptionalString(raw: unknown, maxLen: number): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim().slice(0, maxLen);
-  return trimmed || undefined;
+// =====================================================================
+// FREE, ZERO-AI BILINGUAL (THAI + ENGLISH) STRUCTURED DATA EXTRACTOR
+// =====================================================================
+
+const THAI_MONTH_MAP: Array<{ pattern: string; month: number }> = [
+  { pattern: 'มกราคม', month: 1 },
+  { pattern: 'กุมภาพันธ์', month: 2 },
+  { pattern: 'มีนาคม', month: 3 },
+  { pattern: 'เมษายน', month: 4 },
+  { pattern: 'พฤษภาคม', month: 5 },
+  { pattern: 'มิถุนายน', month: 6 },
+  { pattern: 'กรกฎาคม', month: 7 },
+  { pattern: 'สิงหาคม', month: 8 },
+  { pattern: 'กันยายน', month: 9 },
+  { pattern: 'ตุลาคม', month: 10 },
+  { pattern: 'พฤศจิกายน', month: 11 },
+  { pattern: 'ธันวาคม', month: 12 },
+  { pattern: 'ม\\.ค\\.?', month: 1 },
+  { pattern: 'ก\\.พ\\.?', month: 2 },
+  { pattern: 'มี\\.ค\\.?', month: 3 },
+  { pattern: 'เม\\.ย\\.?', month: 4 },
+  { pattern: 'พ\\.ค\\.?', month: 5 },
+  { pattern: 'มิ\\.ย\\.?', month: 6 },
+  { pattern: 'ก\\.ค\\.?', month: 7 },
+  { pattern: 'ส\\.ค\\.?', month: 8 },
+  { pattern: 'ก\\.ย\\.?', month: 9 },
+  { pattern: 'ต\\.ค\\.?', month: 10 },
+  { pattern: 'พ\\.ย\\.?', month: 11 },
+  { pattern: 'ธ\\.ค\\.?', month: 12 },
+  { pattern: 'มค\\.?', month: 1 },
+  { pattern: 'กพ\\.?', month: 2 },
+  { pattern: 'มีค\\.?', month: 3 },
+  { pattern: 'เมย\\.?', month: 4 },
+  { pattern: 'พค\\.?', month: 5 },
+  { pattern: 'มิย\\.?', month: 6 },
+  { pattern: 'กค\\.?', month: 7 },
+  { pattern: 'สค\\.?', month: 8 },
+  { pattern: 'กย\\.?', month: 9 },
+  { pattern: 'ตค\\.?', month: 10 },
+  { pattern: 'พย\\.?', month: 11 },
+  { pattern: 'ธค\\.?', month: 12 },
+];
+
+const ENG_MONTH_MAP: Record<string, number> = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+
+function parseYearToken(rawYear: string | undefined, month: number, day: number, anchorDateKey: string): number {
+  const [anchorY] = anchorDateKey.split('-').map(Number);
+  if (rawYear) {
+    const cleaned = rawYear.replace(/[^0-9]/g, '');
+    const n = parseInt(cleaned, 10);
+    if (cleaned.length === 4) {
+      if (n >= 2500 && n <= 2650) return n - 543; // Thai Buddhist Era (2569 -> 2026)
+      if (n >= 2018 && n <= 2035) return n;
+    } else if (cleaned.length === 2) {
+      if (n >= 61 && n <= 89) return 1957 + n; // Short Thai BE (69 -> 2026, 70 -> 2027)
+      if (n >= 18 && n <= 39) return 2000 + n; // Short CE (26 -> 2026)
+    }
+  }
+  const sameYearKey = formatDateKey(anchorY, month, day);
+  if (sameYearKey && signedDaysDiff(anchorDateKey, sameYearKey) < -60) {
+    return anchorY + 1;
+  }
+  return anchorY;
+}
+
+function lookupThaiMonth(token: string): number | null {
+  const norm = token.trim().replace(/\s+/g, '');
+  for (const entry of THAI_MONTH_MAP) {
+    const re = new RegExp(`^${entry.pattern}$`);
+    if (re.test(norm)) return entry.month;
+  }
+  return null;
+}
+
+interface ParsedDateSpan {
+  startDate: string;
+  endDate?: string;
+}
+
+function extractDatesFromLine(line: string, anchorDateKey: string): ParsedDateSpan[] {
+  const results: ParsedDateSpan[] = [];
+  const usedRanges: Array<[number, number]> = [];
+  const overlaps = (start: number, end: number) =>
+    usedRanges.some(([s, e]) => start < e && end > s);
+  const recordSpan = (start: number, end: number, span: ParsedDateSpan) => {
+    usedRanges.push([start, end]);
+    results.push(span);
+  };
+
+  const thaiMonthAlt = THAI_MONTH_MAP.map((m) => m.pattern).join('|');
+  const engMonthAlt =
+    'january|february|march|april|may|june|july|august|september|october|november|december|sept|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec';
+
+  // 1. Thai range across same month: "18 - 22 ธ.ค. 69" or "18-22 ธันวาคม 2569"
+  const thaiSameMonthRangeRe = new RegExp(
+    `(\\d{1,2})\\s*[-–—~ถึง]\\s*(\\d{1,2})\\s*(${thaiMonthAlt})\\s*(?:พ\\.ศ\\.\\s*)?(\\d{4}|\\d{2})?`,
+    'g'
+  );
+  for (const m of line.matchAll(thaiSameMonthRangeRe)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const d1 = parseInt(m[1], 10);
+    const d2 = parseInt(m[2], 10);
+    const mon = lookupThaiMonth(m[3]);
+    if (!mon) continue;
+    const y = parseYearToken(m[4], mon, d1, anchorDateKey);
+    const k1 = formatDateKey(y, mon, d1);
+    const k2 = formatDateKey(y, mon, d2);
+    if (k1) recordSpan(idx, endIdx, { startDate: k1, ...(k2 && k2 >= k1 ? { endDate: k2 } : {}) });
+  }
+
+  // 2. Thai cross-month range: "18 ธ.ค. 69 - 16 ม.ค. 70"
+  const thaiCrossRangeRe = new RegExp(
+    `(\\d{1,2})\\s*(${thaiMonthAlt})\\s*(?:พ\\.ศ\\.\\s*)?(\\d{4}|\\d{2})?\\s*(?:[-–—~]|ถึง)\\s*(\\d{1,2})\\s*(${thaiMonthAlt})\\s*(?:พ\\.ศ\\.\\s*)?(\\d{4}|\\d{2})?`,
+    'g'
+  );
+  for (const m of line.matchAll(thaiCrossRangeRe)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const d1 = parseInt(m[1], 10);
+    const mon1 = lookupThaiMonth(m[2]);
+    const d2 = parseInt(m[4], 10);
+    const mon2 = lookupThaiMonth(m[5]);
+    if (!mon1 || !mon2) continue;
+    const y1 = parseYearToken(m[3] || m[6], mon1, d1, anchorDateKey);
+    let y2 = parseYearToken(m[6], mon2, d2, `${y1}-${String(mon1).padStart(2, '0')}-${String(d1).padStart(2, '0')}`);
+    if (!m[6] && mon2 < mon1) y2 = y1 + 1;
+    const k1 = formatDateKey(y1, mon1, d1);
+    const k2 = formatDateKey(y2, mon2, d2);
+    if (k1) recordSpan(idx, endIdx, { startDate: k1, ...(k2 && k2 >= k1 ? { endDate: k2 } : {}) });
+  }
+
+  // 3. Single Thai date: "19 ธ.ค. 69", "19 ธันวาคม 2569", "19 ธ.ค."
+  const thaiSingleRe = new RegExp(
+    `(\\d{1,2})\\s*(${thaiMonthAlt})(?:\\s*(?:พ\\.ศ\\.\\s*)?(\\d{4}|\\d{2})(?!\\s*[:.น]))?`,
+    'g'
+  );
+  for (const m of line.matchAll(thaiSingleRe)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const d = parseInt(m[1], 10);
+    const mon = lookupThaiMonth(m[2]);
+    if (!mon) continue;
+    const y = parseYearToken(m[3], mon, d, anchorDateKey);
+    const k = formatDateKey(y, mon, d);
+    if (k) recordSpan(idx, endIdx, { startDate: k });
+  }
+
+  // 4. English DD-DD Mon YYYY: "18 - 22 Dec 2026"
+  const engSameMonthRangeRe = new RegExp(
+    `\\b(\\d{1,2})\\s*[-–—~]\\s*(\\d{1,2})\\s+(${engMonthAlt})\\.?\\s*,?\\s*(\\d{4}|\\d{2})?\\b`,
+    'gi'
+  );
+  for (const m of line.matchAll(engSameMonthRangeRe)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const d1 = parseInt(m[1], 10);
+    const d2 = parseInt(m[2], 10);
+    const mon = ENG_MONTH_MAP[m[3].toLowerCase()];
+    if (!mon) continue;
+    const y = parseYearToken(m[4], mon, d1, anchorDateKey);
+    const k1 = formatDateKey(y, mon, d1);
+    const k2 = formatDateKey(y, mon, d2);
+    if (k1) recordSpan(idx, endIdx, { startDate: k1, ...(k2 && k2 >= k1 ? { endDate: k2 } : {}) });
+  }
+
+  // 5. English Mon DD-DD, YYYY: "Dec 18 - 22, 2026"
+  const engMonRangeRe = new RegExp(
+    `\\b(${engMonthAlt})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*[-–—~]\\s*(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`,
+    'gi'
+  );
+  for (const m of line.matchAll(engMonRangeRe)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const mon = ENG_MONTH_MAP[m[1].toLowerCase()];
+    const d1 = parseInt(m[2], 10);
+    const d2 = parseInt(m[3], 10);
+    if (!mon) continue;
+    const y = parseYearToken(m[4], mon, d1, anchorDateKey);
+    const k1 = formatDateKey(y, mon, d1);
+    const k2 = formatDateKey(y, mon, d2);
+    if (k1) recordSpan(idx, endIdx, { startDate: k1, ...(k2 && k2 >= k1 ? { endDate: k2 } : {}) });
+  }
+
+  // 6. English DD Mon YYYY: "19 Dec 2026", "19 December", "19th Dec 2026"
+  const engDayFirstRe = new RegExp(
+    `\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(${engMonthAlt})\\.?(?:,?\\s*(\\d{4}))?\\b`,
+    'gi'
+  );
+  for (const m of line.matchAll(engDayFirstRe)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const d = parseInt(m[1], 10);
+    const mon = ENG_MONTH_MAP[m[2].toLowerCase()];
+    if (!mon) continue;
+    const y = parseYearToken(m[3], mon, d, anchorDateKey);
+    const k = formatDateKey(y, mon, d);
+    if (k) recordSpan(idx, endIdx, { startDate: k });
+  }
+
+  // 7. English Mon DD, YYYY: "Dec 19, 2026", "December 19"
+  const engMonthFirstRe = new RegExp(
+    `\\b(${engMonthAlt})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`,
+    'gi'
+  );
+  for (const m of line.matchAll(engMonthFirstRe)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const mon = ENG_MONTH_MAP[m[1].toLowerCase()];
+    const d = parseInt(m[2], 10);
+    if (!mon) continue;
+    const y = parseYearToken(m[3], mon, d, anchorDateKey);
+    const k = formatDateKey(y, mon, d);
+    if (k) recordSpan(idx, endIdx, { startDate: k });
+  }
+
+  // 8. ISO YYYY-MM-DD
+  for (const m of line.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const k = formatDateKey(parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10));
+    if (k) recordSpan(idx, endIdx, { startDate: k });
+  }
+
+  // 9. Numeric DD/MM/YYYY, DD/MM/YY, DD.MM.YYYY, DD.MM.YY
+  for (const m of line.matchAll(/(?<!\d)(\d{1,2})[/.](\d{1,2})[/.](\d{4}|\d{2})(?!\d)/g)) {
+    const idx = m.index ?? 0;
+    const endIdx = idx + m[0].length;
+    if (overlaps(idx, endIdx)) continue;
+    const d = parseInt(m[1], 10);
+    const mon = parseInt(m[2], 10);
+    if (mon < 1 || mon > 12 || d < 1 || d > 31) continue;
+    const y = parseYearToken(m[3], mon, d, anchorDateKey);
+    const k = formatDateKey(y, mon, d);
+    if (k) recordSpan(idx, endIdx, { startDate: k });
+  }
+
+  // 10. Relative Thai & English words if no explicit date found on this line
+  if (results.length === 0) {
+    if (/มะรืนนี้|\bday\s+after\s+tomorrow\b/i.test(line)) {
+      results.push({ startDate: addDaysToDateKey(anchorDateKey, 2) });
+    } else if (/พรุ่งนี้|\btomorrow\b/i.test(line)) {
+      results.push({ startDate: addDaysToDateKey(anchorDateKey, 1) });
+    } else if (/วันนี้|คืนนี้|เย็นนี้|\btoday\b|\btonight\b/i.test(line)) {
+      results.push({ startDate: anchorDateKey });
+    }
+  }
+
+  // Merge adjacent two single dates on same line separated by "-", "–", "to", "until", "ถึง"
+  if (results.length === 2 && !results[0].endDate && !results[1].endDate && results[1].startDate >= results[0].startDate) {
+    if (/(?:[-–—~]|ถึง|\bto\b|\buntil\b|\bthrough\b)/i.test(line)) {
+      return [{ startDate: results[0].startDate, endDate: results[1].startDate }];
+    }
+  }
+
+  return results;
+}
+
+function format12HourTime(hour24: number, minute: number): string | undefined {
+  if (hour24 < 0 || hour24 > 24 || minute < 0 || minute > 59) return undefined;
+  const hNorm = hour24 === 24 ? 0 : hour24;
+  const suffix = hNorm >= 12 ? 'PM' : 'AM';
+  const h12 = hNorm % 12 === 0 ? 12 : hNorm % 12;
+  return `${h12}:${String(minute).padStart(2, '0')} ${suffix}`;
+}
+
+function to24Hour(h: number, ampm: string): number {
+  const up = ampm.toUpperCase();
+  if (up === 'AM') return h === 12 ? 0 : h;
+  return h === 12 ? 12 : h + 12;
+}
+
+function extractTimesFromLine(line: string): { time?: string; endTime?: string; timezone?: string } {
+  const tzMatch = line.match(/\b(BKK|ICT|HKT|JST|KST|SGT|PHT|CST|WIB|MYT|TST|UTC|GMT)\b/i);
+  const timezone = tzMatch ? tzMatch[1].toUpperCase() : undefined;
+
+  // 1. Thai 24h range: "16.00 - 18.00 น." or "19:30–21:00 น."
+  const thaiRange = line.match(/(?<!\d)(\d{1,2})[:.](\d{2})\s*[-–—~ถึง]\s*(\d{1,2})[:.](\d{2})\s*(?:น\.?|hrs?\b)/i);
+  if (thaiRange) {
+    const t1 = format12HourTime(parseInt(thaiRange[1], 10), parseInt(thaiRange[2], 10));
+    const t2 = format12HourTime(parseInt(thaiRange[3], 10), parseInt(thaiRange[4], 10));
+    if (t1) return { time: t1, ...(t2 ? { endTime: t2 } : {}), ...(timezone ? { timezone } : {}) };
+  }
+
+  // 2. English 12h range: "7:00 PM - 9:00 PM" or "7 PM - 9 PM"
+  const eng12Range = line.match(
+    /\b(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\s*[-–—~to]+\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b/i
+  );
+  if (eng12Range) {
+    const t1 = format12HourTime(to24Hour(parseInt(eng12Range[1], 10), eng12Range[3]), parseInt(eng12Range[2] || '0', 10));
+    const t2 = format12HourTime(to24Hour(parseInt(eng12Range[4], 10), eng12Range[6]), parseInt(eng12Range[5] || '0', 10));
+    if (t1) return { time: t1, ...(t2 ? { endTime: t2 } : {}), ...(timezone ? { timezone } : {}) };
+  }
+
+  // 3. Thai single 24h: "16.00 น." or "16:00 น." or "เวลา 16.00"
+  const thaiSingle = line.match(/(?<!\d)(\d{1,2})[:.](\d{2})\s*(?:น\.?|hrs?\b)/i);
+  if (thaiSingle) {
+    const t1 = format12HourTime(parseInt(thaiSingle[1], 10), parseInt(thaiSingle[2], 10));
+    if (t1) return { time: t1, ...(timezone ? { timezone } : {}) };
+  }
+
+  // 4. English 12h single: "7:00 PM", "4 PM"
+  const eng12Single = line.match(/\b(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b/i);
+  if (eng12Single) {
+    const t1 = format12HourTime(to24Hour(parseInt(eng12Single[1], 10), eng12Single[3]), parseInt(eng12Single[2] || '0', 10));
+    if (t1) return { time: t1, ...(timezone ? { timezone } : {}) };
+  }
+
+  // 5. Generic 24h range with colon: "19:00 - 21:00"
+  const colonRange = line.match(/(?<!\d)([01]?\d|2[0-3]):([0-5]\d)\s*[-–—~]\s*([01]?\d|2[0-3]):([0-5]\d)(?!\d)/);
+  if (colonRange) {
+    const t1 = format12HourTime(parseInt(colonRange[1], 10), parseInt(colonRange[2], 10));
+    const t2 = format12HourTime(parseInt(colonRange[3], 10), parseInt(colonRange[4], 10));
+    if (t1) return { time: t1, ...(t2 ? { endTime: t2 } : {}), ...(timezone ? { timezone } : {}) };
+  }
+
+  // 6. Generic 24h single with colon: "19:00"
+  const colonSingle = line.match(/(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)/);
+  if (colonSingle) {
+    const t1 = format12HourTime(parseInt(colonSingle[1], 10), parseInt(colonSingle[2], 10));
+    if (t1) return { time: t1, ...(timezone ? { timezone } : {}) };
+  }
+
+  return timezone ? { timezone } : {};
+}
+
+function detectMembersFromText(text: string, authorHandle: string): string[] {
+  const combined = `${text} ${authorHandle}`.toLowerCase();
+  const members: string[] = [];
+
+  const hasJimmySea =
+    /jimmysea|จิมมี่ซี|จิมซี|#js\b/i.test(combined);
+  const hasJimmy =
+    hasJimmySea ||
+    /jimmyyjp|jitaraphol|\bjimmy\b|จิมมี่|จิตรพล|หมอจิม/i.test(combined);
+  const hasSea =
+    hasJimmySea ||
+    /sea_tawinan|tawinan|ซี\s*ทวินันท์|น้องซี|#seatawinan|\bsea\b/i.test(combined);
+  const hasAvocean =
+    /avocean|อะโวเชี่ยน|น้องอะโว|avocean_gmmtv|happyfamily|แก๊งมาสคอต/i.test(combined);
+
+  if (hasJimmy) members.push('jimmy');
+  if (hasSea) members.push('sea');
+  if (hasAvocean) members.push('avocean');
+
+  return members.length > 0 ? members : ['jimmy', 'sea'];
+}
+
+function detectProjectArtist(members: string[]): 'jimmysea' | 'jimmy' | 'sea' | 'avocean' {
+  const hasJ = members.includes('jimmy');
+  const hasS = members.includes('sea');
+  const hasA = members.includes('avocean');
+  if (hasJ && hasS) return 'jimmysea';
+  if (hasJ) return 'jimmy';
+  if (hasS) return 'sea';
+  if (hasA) return 'avocean';
+  return 'jimmysea';
+}
+
+function detectClubActor(members: string[]): string {
+  const hasJ = members.includes('jimmy');
+  const hasS = members.includes('sea');
+  const hasA = members.includes('avocean');
+  if (hasJ && hasS && hasA) return 'everyone';
+  if (hasJ && hasS) return 'jimmysea';
+  if (hasJ && hasA) return 'jimmy_avocean';
+  if (hasS && hasA) return 'sea_avocean';
+  if (hasJ) return 'jimmy';
+  if (hasS) return 'sea';
+  if (hasA) return 'avocean';
+  return 'everyone';
+}
+
+function detectScheduleCategory(text: string, platform: HydratedSocialThread['platform']): string {
+  const lower = text.toLowerCase();
+  if (/fan\s*meeting|fanmeeting|fan\s*con|fancon|แฟนมีต|แฟนคอน|fan\s*sign|fansign/i.test(lower)) {
+    return 'Fan Meeting';
+  }
+  if (/concert|คอนเสิร์ต|music\s*fest|festival/i.test(lower)) {
+    return 'Concert';
+  }
+  if (/tiktok\s*live|shopee\s*live|lazada\s*live|ig\s*live|instagram\s*live|fb\s*live|facebook\s*live|youtube\s*live|livestream|live\s*stream|ไลฟ์|x\s*space/i.test(lower)) {
+    return 'Live';
+  }
+  if (
+    /\bep\.?\s*\d+\b|\bepisode\s*\d+\b|basedon2stories|high\s*season|school\s*rangers|arm\s*share|talk\s*show|variety|รายการ|youtube\s*:\s*gmmtv|gmm25/i.test(lower)
+  ) {
+    return 'TV Show';
+  }
+  if (/series|ซีรีส์|ละคร|official\s*trailer|pilot\s*trailer/i.test(lower)) {
+    return 'Series';
+  }
+  if (
+    platform === 'youtube' ||
+    /official\s*mv|music\s*video|\bost\b|ปล่อยเพลง|photobook|magazine|pre-?order|collection|merch/i.test(lower)
+  ) {
+    return 'Release';
+  }
+  if (
+    /top\s*spender|grand\s*opening|pop-?up|presenter|brand|collab|ซื้อสินค้า|ใบเสร็จ|grab|lavojoy|nola|anello|minorplus|chasin/i.test(lower)
+  ) {
+    return 'Brand Event';
+  }
+  return 'Event';
+}
+
+const ONLINE_ONLY_LOCATION_REGEX =
+  /^(?:online|tba|tbd|to be announced|livestream|live stream|tiktok(?:\s*live)?|youtube(?:\s*live)?|shopee(?:\s*live)?|lazada(?:\s*live)?|instagram(?:\s*live)?|ig\s*live|facebook(?:\s*live)?|fb\s*live|x\s*spaces?|twitter\s*spaces?|zoom|weverse|line\s*voom|v\s*live|ช่องทาง\s*(?:tiktok|youtube|facebook|ig|shopee|lazada|x|line|ออนไลน์)|ออนไลน์|ไลฟ์)\b/i;
+
+function isOnlineOnlyLocation(location: string): boolean {
+  const trimmed = location.trim();
+  if (!trimmed || trimmed.length < 2) return true;
+  if (ONLINE_ONLY_LOCATION_REGEX.test(trimmed)) return true;
+  if (/\b(?:tiktok\s*live|youtube\s*live|shopee\s*live|lazada\s*live|ig\s*live|facebook\s*live|online\s*only|livestream\s*only)\b/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function buildGoogleMapsSearchUrl(location: string): string {
+  const trimmed = location.trim().slice(0, 180);
+  if (!trimmed || isOnlineOnlyLocation(trimmed)) return '';
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`;
 }
 
 function sanitizeGoogleMapsUrl(raw: unknown): string {
@@ -758,23 +1307,122 @@ function sanitizeGoogleMapsUrl(raw: unknown): string {
   }
 }
 
-const ONLINE_ONLY_LOCATION_REGEX =
-  /^(?:online|tba|tbd|to be announced|livestream|live stream|tiktok(?:\s*live)?|youtube(?:\s*live)?|shopee(?:\s*live)?|lazada(?:\s*live)?|instagram(?:\s*live)?|ig\s*live|facebook(?:\s*live)?|fb\s*live|x\s*spaces?|twitter\s*spaces?|zoom|weverse|line\s*voom|v\s*live|ช่องทาง\s*(?:tiktok|youtube|facebook|ig|shopee|lazada|x|line|ออนไลน์)|ออนไลน์|ไลฟ์)\b/i;
-
-function isOnlineOnlyLocation(location: string): boolean {
-  const trimmed = location.trim();
-  if (!trimmed || trimmed.length < 2) return true;
-  if (ONLINE_ONLY_LOCATION_REGEX.test(trimmed)) return true;
-  if (/\b(?:tiktok\s*live|youtube\s*live|shopee\s*live|lazada\s*live|ig\s*live|facebook\s*live|online\s*only|livestream\s*only)\b/i.test(trimmed)) {
-    return true;
+function extractAllUrlsFromThread(thread: HydratedSocialThread): string[] {
+  const urls: string[] = [];
+  const push = (u: string) => {
+    const clean = sanitizePublicWebUrl(u.replace(/[.,;!?)\]]+$/, ''));
+    if (clean && !urls.includes(clean)) urls.push(clean);
+  };
+  for (const rl of thread.resolvedLinks || []) {
+    push(rl.resolvedUrl);
   }
-  return false;
+  const matches = thread.combinedText.match(/https?:\/\/[^\s<>"')\]]+/gi) || [];
+  for (const m of matches) {
+    const clean = m.replace(/[.,;!?)\]]+$/, '');
+    const mapped = (thread.resolvedLinks || []).find((rl) => rl.shortUrl === clean);
+    push(mapped ? mapped.resolvedUrl : clean);
+  }
+  return urls;
 }
 
-function buildGoogleMapsSearchUrl(location: string): string {
-  const trimmed = location.trim().slice(0, 180);
-  if (!trimmed || isOnlineOnlyLocation(trimmed)) return '';
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`;
+function extractHashtags(text: string): string | undefined {
+  const matches = text.match(/#[A-Za-z0-9_\u0E00-\u0E7F]+/g) || [];
+  const unique: string[] = [];
+  for (const tag of matches) {
+    if (!unique.some((u) => u.toLowerCase() === tag.toLowerCase()) && unique.length < 12) {
+      unique.push(tag);
+    }
+  }
+  return unique.length > 0 ? unique.join(' ') : undefined;
+}
+
+function extractHeadlineTitle(thread: HydratedSocialThread): string {
+  if (thread.pageTitle && thread.pageTitle.trim().length >= 3) {
+    return thread.pageTitle.trim().slice(0, 160);
+  }
+
+  const lines = thread.combinedText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/^\[Quoted post\]:/i.test(l) && !/^https?:\/\//i.test(l));
+
+  if (lines.length === 0) {
+    return `@${thread.authorHandle} Announcement`;
+  }
+
+  // Prefer the first substantive line (skip pure hashtag-only line if a descriptive line exists)
+  const nonHashtagOnly = lines.find((l) => {
+    const withoutTags = l.replace(/#[A-Za-z0-9_\u0E00-\u0E7F]+/g, '').trim();
+    return withoutTags.length >= 6;
+  });
+
+  const chosen = (nonHashtagOnly || lines[0])
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (chosen.length <= 130) return chosen;
+  return `${chosen.slice(0, 127).trim()}...`;
+}
+
+function extractLocationInfo(
+  text: string,
+  allUrls: string[]
+): { location?: string; locationUrl?: string } {
+  let locationUrl = '';
+  for (const u of allUrls) {
+    const gm = sanitizeGoogleMapsUrl(u);
+    if (gm) {
+      locationUrl = gm;
+      break;
+    }
+  }
+
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let location = '';
+
+  for (const line of lines) {
+    if (/กติกา|เงื่อนไข/i.test(line)) continue;
+    const markerMatch = line.match(
+      /^(?:[📍🏟️🏛️🗺️]\s*|(?:venue|location|place|สถานที่|ที่อยู่|พิกัด)\s*[:：\-]?\s*|ณ\s+)(.+)$/i
+    );
+    if (markerMatch?.[1]) {
+      const candidate = markerMatch[1].replace(/https?:\/\/\S+/g, '').trim();
+      if (
+        candidate.length >= 2 &&
+        candidate.length <= 140 &&
+        !/^ใน\s+/i.test(candidate) &&
+        !/วันที่\s*\d/.test(candidate)
+      ) {
+        location = candidate;
+        break;
+      }
+    }
+    const inlineAtMatch = line.match(/(?:สถานที่\s*[:：]|ณ\s+)([^\n|•]{3,100})/);
+    if (inlineAtMatch?.[1]) {
+      const candidate = inlineAtMatch[1].replace(/https?:\/\/\S+/g, '').trim();
+      if (candidate.length >= 3 && !/วันที่\s*\d/.test(candidate)) {
+        location = candidate;
+        break;
+      }
+    }
+  }
+
+  if (!location) {
+    const channelMatch = text.match(/(?:ทาง|via|watch\s+on|live\s+on)\s*(YouTube\s*[:：]?\s*[^\n#]+|TikTok\s*[:：]?\s*[^\n#]+|Shopee\s*Live[^\n#]*|Lazada\s*Live[^\n#]*|Facebook\s*[:：]?\s*[^\n#]+|GMM25[^\n#]*)/i);
+    if (channelMatch?.[1]) {
+      location = channelMatch[1].replace(/https?:\/\/\S+/g, '').trim().slice(0, 100);
+    }
+  }
+
+  if (location && !locationUrl && !isOnlineOnlyLocation(location)) {
+    locationUrl = buildGoogleMapsSearchUrl(location);
+  }
+
+  return {
+    ...(location ? { location } : {}),
+    ...(locationUrl ? { locationUrl } : {}),
+  };
 }
 
 function inferWatchPlatformLabel(url: string): string {
@@ -783,14 +1431,108 @@ function inferWatchPlatformLabel(url: string): string {
   if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'YouTube';
   if (lower.includes('facebook.com') || lower.includes('fb.com') || lower.includes('fb.watch')) return 'Facebook Live';
   if (lower.includes('instagram.com')) return 'Instagram Live';
-  if (lower.includes('x.com') || lower.includes('twitter.com')) return 'X / Twitter';
   if (lower.includes('shopee.')) return 'Shopee Live';
   if (lower.includes('lazada.')) return 'Lazada Live';
   if (lower.includes('twitch.tv')) return 'Twitch';
   if (lower.includes('wetv.')) return 'WeTV';
   if (lower.includes('iq.com')) return 'iQIYI';
   if (lower.includes('trueid.')) return 'TrueID';
+  if (lower.includes('oned.net') || lower.includes('one31.')) return 'oneD';
   return 'Live Stream';
+}
+
+function extractWatchPlatforms(
+  text: string,
+  allUrls: string[],
+  sourceUrl: string
+): Array<{ id: string; name: string; platform: string; url: string }> {
+  const platforms: Array<{ id: string; name: string; platform: string; url: string }> = [];
+  const seenUrls = new Set<string>();
+
+  const pushPlat = (name: string, platform: string, url: string) => {
+    if (!url || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    platforms.push({
+      id: `wp-${Date.now()}-${platforms.length}`,
+      name,
+      platform,
+      url,
+    });
+  };
+
+  for (const u of allUrls) {
+    if (u === sourceUrl) continue;
+    const lower = u.toLowerCase();
+    if (
+      lower.includes('youtube.com') ||
+      lower.includes('youtu.be') ||
+      lower.includes('tiktok.com') ||
+      lower.includes('shopee.') ||
+      lower.includes('lazada.') ||
+      lower.includes('twitch.tv') ||
+      lower.includes('wetv.') ||
+      lower.includes('iq.com') ||
+      lower.includes('trueid.') ||
+      lower.includes('oned.net') ||
+      lower.includes('fb.watch')
+    ) {
+      const label = inferWatchPlatformLabel(u);
+      pushPlat(label, label, u);
+    }
+  }
+
+  // Recognize explicit YouTube GMMTV Official mentions when no direct link is in the tweet
+  if (!platforms.some((p) => p.platform === 'YouTube')) {
+    if (/youtube\s*[:：\-]?\s*gmmtv\s*official/i.test(text)) {
+      pushPlat('GMMTV Official (YouTube)', 'YouTube', 'https://www.youtube.com/@gmmtv');
+    }
+  }
+
+  return platforms;
+}
+
+function inferSocialPlatformFromUrl(url: string): string {
+  const lower = url.toLowerCase();
+  if (lower.includes('x.com') || lower.includes('twitter.com')) return 'x';
+  if (lower.includes('instagram.com')) return 'instagram';
+  if (lower.includes('threads.net') || lower.includes('threads.com')) return 'threads';
+  if (lower.includes('tiktok.com')) return 'tiktok';
+  if (lower.includes('facebook.com') || lower.includes('fb.com') || lower.includes('fb.me')) return 'facebook';
+  if (lower.includes('line.me/ti/g2') || lower.includes('openchat')) return 'line_openchat';
+  if (lower.includes('line.me') || lower.includes('lin.ee')) return 'line';
+  if (lower.includes('whatsapp.com') || lower.includes('wa.me')) return 'whatsapp';
+  if (lower.includes('t.me') || lower.includes('telegram.')) return 'telegram';
+  if (lower.includes('discord.gg') || lower.includes('discord.com')) return 'discord';
+  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'youtube';
+  if (lower.includes('weibo.com')) return 'weibo';
+  if (lower.startsWith('mailto:')) return 'email';
+  return 'web';
+}
+
+function inferProjectWatchPlatform(url: string): { platform: string; label: string } {
+  const lower = url.toLowerCase();
+  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return { platform: 'YouTube', label: 'YouTube' };
+  if (lower.includes('spotify.com')) return { platform: 'Spotify', label: 'Spotify' };
+  if (lower.includes('music.apple.com') || lower.includes('apple.com')) return { platform: 'Apple Music', label: 'Apple Music' };
+  if (lower.includes('netflix.com')) return { platform: 'Netflix', label: 'Netflix' };
+  if (lower.includes('viki.com')) return { platform: 'Viki', label: 'Viki' };
+  if (lower.includes('iq.com') || lower.includes('iqiyi.com')) return { platform: 'iQiyi', label: 'iQIYI' };
+  if (lower.includes('viu.com')) return { platform: 'Viu', label: 'Viu' };
+  if (lower.includes('wetv.')) return { platform: 'WeTV', label: 'WeTV' };
+  if (lower.includes('gagaoolala.com')) return { platform: 'GagaOOLala', label: 'GagaOOLala' };
+  if (lower.includes('disneyplus.com') || lower.includes('hotstar.com')) return { platform: 'Disney+', label: 'Disney+' };
+  if (lower.includes('trueid.')) return { platform: 'TrueID', label: 'TrueID' };
+  if (lower.includes('oned.net') || lower.includes('one31.')) return { platform: 'One31', label: 'oneD' };
+  if (lower.includes('bilibili.')) return { platform: 'Bilibili', label: 'Bilibili' };
+  if (lower.includes('gmm-tv.com')) return { platform: 'GMMTV', label: 'GMMTV' };
+  if (lower.includes('shopee.')) return { platform: 'Shopee', label: 'Shopee Official Store' };
+  if (lower.includes('lazada.')) return { platform: 'Lazada', label: 'Lazada Official Store' };
+  if (lower.includes('shop.line.me')) return { platform: 'LINE Shopping', label: 'LINE Shopping' };
+  if (lower.includes('instagram.com')) return { platform: 'Instagram', label: 'Instagram' };
+  if (lower.includes('x.com') || lower.includes('twitter.com')) return { platform: 'X', label: 'X / Twitter' };
+  if (lower.includes('tiktok.com')) return { platform: 'TikTok', label: 'TikTok' };
+  if (lower.includes('facebook.com')) return { platform: 'Facebook', label: 'Facebook' };
+  return { platform: 'Website', label: 'Official Link' };
 }
 
 const GENERIC_DUP_STOPWORDS = new Set([
@@ -798,6 +1540,839 @@ const GENERIC_DUP_STOPWORDS = new Set([
   'jimmysea', 'avocean', '2025', '2026', '2027', 'thailand', 'bangkok', 'official',
   'fan', 'show', 'special', 'day', 'tour', 'present', 'presents', 'new',
 ]);
+
+function normalizeTextForDupMatch(str: string): string {
+  return str
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0E00-\u0E7F]+/g, ' ')
+    .trim();
+}
+
+function extractDistinctDupTokens(str: string): string[] {
+  return normalizeTextForDupMatch(str)
+    .split(' ')
+    .filter((w) => w.length >= 3 && !GENERIC_DUP_STOPWORDS.has(w));
+}
+
+function findMatchingExistingEvent(
+  candidate: { title: string; date: string; link?: string },
+  existingEvents: Array<{ title: string; date: string; link?: string }>
+): { isPossibleDuplicate: boolean; matchedExistingTitle?: string } {
+  const candLink = (candidate.link || '').trim().toLowerCase();
+  const candStatusId = candidate.link ? extractXStatusId(candidate.link) : null;
+  const candTokens = extractDistinctDupTokens(candidate.title);
+
+  for (const ex of existingEvents) {
+    if (ex.link) {
+      const exLink = ex.link.trim().toLowerCase();
+      if (candLink && exLink === candLink) {
+        return { isPossibleDuplicate: true, matchedExistingTitle: ex.title };
+      }
+      if (candStatusId && extractXStatusId(ex.link) === candStatusId) {
+        return { isPossibleDuplicate: true, matchedExistingTitle: ex.title };
+      }
+    }
+    if (ex.date && candidate.date && daysBetweenDateKeys(ex.date, candidate.date) <= 1) {
+      const exTokens = extractDistinctDupTokens(ex.title);
+      const overlap = candTokens.filter((t) => exTokens.includes(t));
+      if (overlap.length >= 2) {
+        return { isPossibleDuplicate: true, matchedExistingTitle: ex.title };
+      }
+    }
+  }
+  return { isPossibleDuplicate: false };
+}
+
+function findMatchingExistingItem(
+  title: string,
+  link: string | undefined,
+  existingItems: Array<{ id?: string; title: string; subtitle?: string; link?: string }>
+): { isPossibleDuplicate: boolean; matchedExistingTitle?: string } {
+  const normTitle = normalizeTextForDupMatch(title);
+  const candTokens = extractDistinctDupTokens(title);
+  const candLink = (link || '').trim().toLowerCase();
+  const candStatusId = link ? extractXStatusId(link) : null;
+
+  for (const ex of existingItems) {
+    if (ex.link && candLink && ex.link.trim().toLowerCase() === candLink) {
+      return { isPossibleDuplicate: true, matchedExistingTitle: ex.title };
+    }
+    if (candStatusId && ex.link && extractXStatusId(ex.link) === candStatusId) {
+      return { isPossibleDuplicate: true, matchedExistingTitle: ex.title };
+    }
+    const exNorm = normalizeTextForDupMatch(ex.title);
+    if (normTitle && exNorm && (normTitle === exNorm || (normTitle.length >= 8 && (exNorm.includes(normTitle) || normTitle.includes(exNorm))))) {
+      return { isPossibleDuplicate: true, matchedExistingTitle: ex.title };
+    }
+    const exTokens = extractDistinctDupTokens(ex.title);
+    const overlap = candTokens.filter((t) => exTokens.includes(t));
+    if (overlap.length >= 2 && overlap.length >= Math.min(candTokens.length, exTokens.length) * 0.6) {
+      return { isPossibleDuplicate: true, matchedExistingTitle: ex.title };
+    }
+  }
+  return { isPossibleDuplicate: false };
+}
+
+function detectCountryAndFlag(text: string): { countryCode: string; countryName: string; flagEmoji: string; city?: string } {
+  const lower = text.toLowerCase();
+  const table: Array<{ re: RegExp; code: string; name: string; flag: string; city?: string }> = [
+    { re: /\bhong\s*kong\b|ฮ่องกง|🇭🇰/i, code: 'HK', name: 'Hong Kong', flag: '🇭🇰', city: 'Hong Kong' },
+    { re: /\bphilippines?\b|\bmanila\b|\bcebu\b|ฟิลิปปินส์|🇵🇭/i, code: 'PH', name: 'Philippines', flag: '🇵🇭', city: 'Manila' },
+    { re: /\bjapan\b|\btokyo\b|\bosaka\b|ญี่ปุ่น|โตเกียว|🇯🇵/i, code: 'JP', name: 'Japan', flag: '🇯🇵' },
+    { re: /\btaiwan\b|\btaipei\b|ไต้หวัน|ไทเป|🇹🇼/i, code: 'TW', name: 'Taiwan', flag: '🇹🇼', city: 'Taipei' },
+    { re: /\bmacau\b|\bmacao\b|มาเก๊า|🇲🇴/i, code: 'MO', name: 'Macau', flag: '🇲🇴', city: 'Macau' },
+    { re: /\bsingapore\b|สิงคโปร์|🇸🇬/i, code: 'SG', name: 'Singapore', flag: '🇸🇬', city: 'Singapore' },
+    { re: /\bmalaysia\b|\bkuala\s*lumpur\b|มาเลเซีย|🇲🇾/i, code: 'MY', name: 'Malaysia', flag: '🇲🇾' },
+    { re: /\bindonesia\b|\bjakarta\b|อินโดนีเซีย|🇮🇩/i, code: 'ID', name: 'Indonesia', flag: '🇮🇩' },
+    { re: /\bvietnam\b|\bhanoi\b|\bho\s*chi\s*minh\b|เวียดนาม|🇻🇳/i, code: 'VN', name: 'Vietnam', flag: '🇻🇳' },
+    { re: /\bkorea\b|\bseoul\b|เกาหลี|โซล|🇰🇷/i, code: 'KR', name: 'South Korea', flag: '🇰🇷' },
+    { re: /\bchina\b|\bshanghai\b|\bbeijing\b|\bchengdu\b|\bguangzhou\b|จีน|🇨🇳/i, code: 'CN', name: 'China', flag: '🇨🇳' },
+    { re: /\busa\b|\bunited\s*states\b|\bnew\s*york\b|\blos\s*angeles\b|🇺🇸/i, code: 'US', name: 'United States', flag: '🇺🇸' },
+    { re: /\bbrazil\b|\bmexico\b|\blatam\b|🇧🇷|🇲🇽/i, code: 'LATAM', name: 'Latin America', flag: '🌎' },
+    { re: /\bthailand\b|\bbangkok\b|กรุงเทพ|ไทย|🇹🇭|[\u0E00-\u0E7F]/i, code: 'TH', name: 'Thailand', flag: '🇹🇭', city: 'Bangkok' },
+  ];
+  for (const entry of table) {
+    if (entry.re.test(lower)) {
+      return { countryCode: entry.code, countryName: entry.name, flagEmoji: entry.flag, ...(entry.city ? { city: entry.city } : {}) };
+    }
+  }
+  return { countryCode: 'GLOBAL', countryName: 'Global / International', flagEmoji: '🌍' };
+}
+
+function extractFundraisingNumbers(text: string): { targetAmount: number; currentAmount: number; currency: string } {
+  let currency = 'THB';
+  if (/\$|usd/i.test(text)) currency = 'USD';
+  else if (/₱|php/i.test(text)) currency = 'PHP';
+  else if (/hk\$|hkd/i.test(text)) currency = 'HKD';
+  else if (/¥|jpy/i.test(text)) currency = 'JPY';
+  else if (/sgd|s\$/i.test(text)) currency = 'SGD';
+  else if (/rm\s*\d|myr/i.test(text)) currency = 'MYR';
+  else if (/idr|rp\.?\s*\d/i.test(text)) currency = 'IDR';
+  else if (/฿|thb|บาท/i.test(text)) currency = 'THB';
+
+  const targetMatch = text.match(
+    /(?:goal|target|budget|เป้าหมาย|ยอดเป้า)\s*[:：]?\s*(?:THB|USD|PHP|HKD|JPY|SGD|MYR|IDR|฿|\$|₱|¥|RM)?\s*([\d,]{3,12})/i
+  );
+  const currentMatch = text.match(
+    /(?:current|raised|collected|ยอดปัจจุบัน|ยอดสะสม|ได้แล้ว)\s*[:：]?\s*(?:THB|USD|PHP|HKD|JPY|SGD|MYR|IDR|฿|\$|₱|¥|RM)?\s*([\d,]{2,12})/i
+  );
+  const genericAmount = text.match(/(?:฿|\$|₱|THB|USD|PHP)\s*([\d,]{3,12})|([\d,]{3,12})\s*(?:บาท|THB|USD|PHP)/i);
+
+  const parseNum = (s?: string) => (s ? parseInt(s.replace(/,/g, ''), 10) || 0 : 0);
+  const targetAmount = parseNum(targetMatch?.[1]) || parseNum(genericAmount?.[1] || genericAmount?.[2]);
+  const currentAmount = parseNum(currentMatch?.[1]);
+
+  return { targetAmount, currentAmount, currency };
+}
+
+function formatSourceLabel(thread: HydratedSocialThread): string {
+  if (thread.platform === 'x') return `X (@${thread.authorHandle})`;
+  if (thread.platform === 'instagram') return `Instagram (@${thread.authorHandle})`;
+  if (thread.platform === 'youtube') return `YouTube (${thread.authorHandle})`;
+  return thread.authorName || thread.authorHandle || 'Web Link';
+}
+
+function buildScheduleCandidateFromThread(
+  thread: HydratedSocialThread,
+  idx: number,
+  todayBkk: string,
+  existingEvents: Array<{ title: string; date: string; link?: string }>
+) {
+  const anchorDate = thread.postedDateBkk || todayBkk;
+  const text = thread.combinedText || '';
+  const allUrls = extractAllUrlsFromThread(thread);
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+  let eventDate = '';
+  let eventEndDate: string | undefined;
+  let eventTime: string | undefined;
+  let eventEndTime: string | undefined;
+  let timezone = 'BKK';
+
+  let purchasing: {
+    startDate?: string;
+    startTime?: string;
+    endDate?: string;
+    endTime?: string;
+    url?: string;
+    notes?: string;
+  } | undefined;
+
+  let registration: {
+    startDate?: string;
+    startTime?: string;
+    endDate?: string;
+    endTime?: string;
+    url?: string;
+    notes?: string;
+  } | undefined;
+
+  let winnerAnnouncement: {
+    date?: string;
+    time?: string;
+    url?: string;
+    notes?: string;
+  } | undefined;
+
+  const fallbackDates: Array<{ span: ParsedDateSpan; timeInfo: ReturnType<typeof extractTimesFromLine>; line: string }> = [];
+
+  for (const line of lines) {
+    const spans = extractDatesFromLine(line, anchorDate);
+    const timeInfo = extractTimesFromLine(line);
+    if (timeInfo.timezone) timezone = timeInfo.timezone;
+
+    if (spans.length === 0) {
+      if (timeInfo.time && !eventTime && /เวลา|time|น\.|am|pm|live|ไลฟ์|ออนแอร์|ออกอากาศ|start/i.test(line)) {
+        eventTime = timeInfo.time;
+        if (timeInfo.endTime) eventEndTime = timeInfo.endTime;
+      }
+      continue;
+    }
+
+    const primarySpan = spans[0];
+    const lineUrls = (line.match(/https?:\/\/[^\s<>"')\]]+/gi) || [])
+      .map((u) => {
+        const clean = u.replace(/[.,;!?)\]]+$/, '');
+        const mapped = (thread.resolvedLinks || []).find((rl) => rl.shortUrl === clean);
+        return sanitizePublicWebUrl(mapped ? mapped.resolvedUrl : clean);
+      })
+      .filter(Boolean);
+
+    const isWinnerLine = /ประกาศผล|ประกาศรายชื่อ|ผู้โชคดี|winner\s*announcement|winners?\s+will\s+be\s+announced|lucky\s*fans?\s*announcement/i.test(line);
+    const isPurchaseLine =
+      /ซื้อสินค้า|สั่งซื้อ|ยอดซื้อ|เปิดจำหน่ายบัตร|จำหน่ายบัตร|เปิดขาย|ระยะเวลาการซื้อ|ticket\s*sale|public\s*sale|general\s*sale|pre-?sale|purchase\s*period|buying\s*period|order\s*period|on\s*sale/i.test(
+        line
+      );
+    const isRegLine =
+      /ลงทะเบียน|ส่งใบเสร็จ|กรอกฟอร์ม|กรอกข้อมูล|แบบฟอร์ม|ฟอร์มปิด|ร่วมกิจกรรม|ระยะเวลาร่วมกิจกรรม|registration|register\s*(?:period|from|on|by)|submit\s*receipt|entry\s*form/i.test(
+        line
+      );
+    const isExplicitEventLine =
+      /วันงาน|วันจัดงาน|เจอกัน|พบกับ|ออนแอร์|ออกอากาศ|ไลฟ์|event\s*date|show\s*date|date\s*[:：]|see\s*you|airing|broadcast|live\s*on|พรุ่งนี้|วันนี้|คืนนี้|tomorrow|tonight/i.test(
+        line
+      );
+
+    if (isWinnerLine && !winnerAnnouncement) {
+      winnerAnnouncement = {
+        date: primarySpan.startDate,
+        ...(timeInfo.time ? { time: timeInfo.time } : {}),
+        ...(lineUrls[0] ? { url: lineUrls[0] } : {}),
+        notes: line.slice(0, 180),
+      };
+    } else if (isPurchaseLine && !purchasing) {
+      purchasing = {
+        startDate: primarySpan.startDate,
+        ...(timeInfo.time ? { startTime: timeInfo.time } : {}),
+        ...(primarySpan.endDate ? { endDate: primarySpan.endDate } : {}),
+        ...(timeInfo.endTime ? { endTime: timeInfo.endTime } : {}),
+        ...(lineUrls[0] ? { url: lineUrls[0] } : {}),
+        notes: line.slice(0, 180),
+      };
+    } else if (isRegLine) {
+      if (!registration) {
+        registration = {
+          startDate: primarySpan.startDate,
+          ...(primarySpan.endDate ? { endDate: primarySpan.endDate } : {}),
+          ...(primarySpan.endDate && timeInfo.time && !timeInfo.endTime
+            ? { endTime: timeInfo.time }
+            : timeInfo.time
+              ? { startTime: timeInfo.time }
+              : {}),
+          ...(timeInfo.endTime ? { endTime: timeInfo.endTime } : {}),
+          ...(lineUrls[0] ? { url: lineUrls[0] } : {}),
+          notes: line.slice(0, 180),
+        };
+      } else {
+        if (!registration.endDate && primarySpan.endDate) {
+          registration.startDate = primarySpan.startDate;
+          registration.endDate = primarySpan.endDate;
+          if (timeInfo.time && !registration.endTime) registration.endTime = timeInfo.time;
+        }
+        if (!registration.url && lineUrls[0]) {
+          registration.url = lineUrls[0];
+        }
+      }
+    } else if (isExplicitEventLine) {
+      if (!eventDate) {
+        eventDate = primarySpan.startDate;
+        eventEndDate = primarySpan.endDate;
+      }
+      if (!eventTime && timeInfo.time) {
+        eventTime = timeInfo.time;
+        if (timeInfo.endTime) eventEndTime = timeInfo.endTime;
+      }
+    } else {
+      fallbackDates.push({ span: primarySpan, timeInfo, line });
+    }
+  }
+
+  if (!eventDate && fallbackDates.length > 0) {
+    eventDate = fallbackDates[0].span.startDate;
+    eventEndDate = fallbackDates[0].span.endDate;
+    if (!eventTime && fallbackDates[0].timeInfo.time) {
+      eventTime = fallbackDates[0].timeInfo.time;
+      eventEndTime = fallbackDates[0].timeInfo.endTime;
+    }
+  }
+
+  // Fallback to purchasing start date or posted/today date so the owner always gets a valid editable card
+  if (!eventDate) {
+    eventDate = purchasing?.endDate || purchasing?.startDate || registration?.startDate || anchorDate;
+  }
+
+  const members = detectMembersFromText(text, thread.authorHandle);
+  const category = detectScheduleCategory(text, thread.platform);
+  const title = extractHeadlineTitle(thread);
+  const { location, locationUrl } = extractLocationInfo(text, allUrls);
+  const watchPlatforms = extractWatchPlatforms(text, allUrls, thread.sourceUrl);
+  const hashtags = extractHashtags(text);
+
+  // Fan meeting purchasing deadline is always the event date itself
+  if (category === 'Fan Meeting' && purchasing && eventDate) {
+    purchasing.endDate = eventDate;
+  }
+
+  // Attach ticket/shop URL to purchasing if not set on the same line
+  if (purchasing && !purchasing.url) {
+    const ticketUrl = allUrls.find((u) =>
+      /thaiticketmajor|allticket|eventpop|ticketmelon|ticketmaster|damai|trip\.com|shopee|lazada|grab|lin\.ee|forms\.gle|docs\.google\.com\/forms/i.test(u)
+    );
+    if (ticketUrl) purchasing.url = ticketUrl;
+  }
+  if (registration && !registration.url) {
+    const formUrl = allUrls.find((u) => /forms\.gle|docs\.google\.com\/forms|lin\.ee|register|typeform/i.test(u));
+    if (formUrl) registration.url = formUrl;
+  }
+
+  const threadLinks = thread.parts.map((p) => p.url).filter(Boolean);
+  const threadUpdates =
+    thread.parts.length > 1
+      ? thread.parts.slice(1).map((p) => p.text).filter(Boolean)
+      : undefined;
+
+  const dup = findMatchingExistingEvent({ title, date: eventDate, link: thread.sourceUrl }, existingEvents);
+
+  return {
+    id: `link-ev-${Date.now()}-${idx}`,
+    title,
+    date: eventDate,
+    ...(eventEndDate && eventEndDate > eventDate ? { endDate: eventEndDate } : {}),
+    isAllDay: !eventTime,
+    ...(eventTime ? { time: eventTime } : {}),
+    ...(eventEndTime ? { endTime: eventEndTime } : {}),
+    timezone,
+    ...(location ? { location } : {}),
+    ...(locationUrl ? { locationUrl } : {}),
+    ...(watchPlatforms.length > 0 ? { watchPlatforms } : {}),
+    members,
+    category,
+    description: text,
+    ...(hashtags ? { hashtags } : {}),
+    link: thread.sourceUrl,
+    ...(threadLinks.length > 1 ? { threadLinks } : {}),
+    ...(threadUpdates && threadUpdates.length > 0 ? { threadUpdates } : {}),
+    ...(thread.allPhotos.length > 0 ? { posterUrls: thread.allPhotos } : {}),
+    ...(registration ? { registration } : {}),
+    ...(purchasing ? { purchasing } : {}),
+    ...(winnerAnnouncement ? { winnerAnnouncement } : {}),
+    sourceName: formatSourceLabel(thread),
+    confidence: eventDate && text.length >= 15 ? ('high' as const) : ('medium' as const),
+    isPossibleDuplicate: dup.isPossibleDuplicate,
+    ...(dup.matchedExistingTitle ? { matchedExistingTitle: dup.matchedExistingTitle } : {}),
+  };
+}
+
+function buildProjectCandidateFromThread(
+  thread: HydratedSocialThread,
+  idx: number,
+  todayBkk: string,
+  existingItems: Array<{ id?: string; title: string; subtitle?: string; link?: string }>
+) {
+  const anchorDate = thread.postedDateBkk || todayBkk;
+  const text = thread.combinedText || '';
+  const lower = text.toLowerCase();
+  const allUrls = extractAllUrlsFromThread(thread);
+  const members = detectMembersFromText(text, thread.authorHandle);
+  const artist = detectProjectArtist(members);
+  const title = extractHeadlineTitle(thread);
+
+  let category: 'shows' | 'guest_appearances' | 'movies' | 'music_videos' | 'owned_brands' | 'partner_brands' = 'shows';
+  if (/official\s*mv|music\s*video|\bost\b|single|เพลงประกอบ|ปล่อยเพลง/i.test(lower)) {
+    category = 'music_videos';
+  } else if (/\bmovie\b|\bfilm\b|ภาพยนตร์|เข้าฉายในโรง/i.test(lower)) {
+    category = 'movies';
+  } else if (/presenter|ambassador|friend\s*of\s*the\s*brand|brand\s*campaign|collab|พรีเซนเตอร์|แบรนด์|lavojoy|grab|nola|anello|chasin/i.test(lower)) {
+    category = 'partner_brands';
+  } else if (/my\s*brand|founder|ceo|own\s*brand|แบรนด์ของ/i.test(lower)) {
+    category = 'owned_brands';
+  } else if (/guest|variety|talk\s*show|ep\.?\s*\d+|basedon2stories|high\s*season|school\s*rangers|รายการ/i.test(lower)) {
+    category = 'guest_appearances';
+  } else if (thread.platform === 'youtube') {
+    category = /mv|ost|lyric|audio/i.test(lower) ? 'music_videos' : 'guest_appearances';
+  }
+
+  let releaseDate = '';
+  for (const line of text.split(/\r?\n/)) {
+    const spans = extractDatesFromLine(line, anchorDate);
+    if (spans.length > 0) {
+      releaseDate = spans[0].startDate;
+      break;
+    }
+  }
+  if (!releaseDate && thread.postedDateBkk) {
+    releaseDate = thread.postedDateBkk;
+  }
+  const year = (releaseDate || anchorDate).slice(0, 4);
+  const status: 'released' | 'upcoming' | 'ongoing' | 'active' | 'guest' =
+    category === 'guest_appearances'
+      ? 'guest'
+      : category === 'partner_brands' || category === 'owned_brands'
+        ? 'active'
+        : releaseDate && releaseDate > todayBkk
+          ? 'upcoming'
+          : 'released';
+
+  const watchLinks: Array<{ label: string; platform?: string; url: string }> = [];
+  const seenWatch = new Set<string>();
+  const addWatch = (u: string) => {
+    if (!u || seenWatch.has(u)) return;
+    seenWatch.add(u);
+    const info = inferProjectWatchPlatform(u);
+    watchLinks.push({ label: info.label, platform: info.platform, url: u });
+  };
+  if (thread.platform === 'youtube') addWatch(thread.sourceUrl);
+  for (const u of allUrls) {
+    if (/youtube\.com|youtu\.be|spotify\.com|apple\.com|netflix\.com|viki\.com|iq\.com|viu\.com|wetv\.|gagaoolala\.com|disneyplus|trueid|oned\.net|gmm-tv\.com|shopee\.|lazada\.|shop\.line\.me|tiktok\.com/i.test(u)) {
+      addWatch(u);
+    }
+  }
+
+  let role = '';
+  if (/brand\s*ambassador|แบรนด์แอมบาสเดอร์/i.test(lower)) role = 'Brand Ambassador';
+  else if (/friend\s*of\s*the\s*brand|เฟรนด์ออฟเดอะแบรนด์/i.test(lower)) role = 'Friend of the Brand';
+  else if (/presenter|พรีเซ็นเตอร์/i.test(lower)) role = 'Presenter';
+
+  const isBrandCategory = category === 'partner_brands' || category === 'owned_brands';
+  const twitterUrl =
+    thread.platform === 'x'
+      ? isBrandCategory && thread.authorHandle
+        ? `https://x.com/${thread.authorHandle}`
+        : thread.sourceUrl
+      : allUrls.find((u) => /x\.com|twitter\.com/i.test(u));
+  const instagramUrl = thread.platform === 'instagram' ? thread.sourceUrl : allUrls.find((u) => /instagram\.com/i.test(u));
+  const officialWebsiteUrl = allUrls.find((u) => !/x\.com|twitter\.com|instagram\.com|youtube\.com|youtu\.be|t\.co|tiktok\.com/i.test(u));
+
+  const tags = (text.match(/#[A-Za-z0-9_\u0E00-\u0E7F]+/g) || [])
+    .map((t) => t.replace(/^#/, ''))
+    .filter((v, i, arr) => arr.indexOf(v) === i)
+    .slice(0, 8);
+
+  const dup = findMatchingExistingItem(title, thread.sourceUrl, existingItems);
+
+  return {
+    id: `link-proj-${Date.now()}-${idx}`,
+    title,
+    category,
+    artist,
+    status,
+    year,
+    ...(releaseDate ? { releaseDate } : {}),
+    ...(role ? { role } : {}),
+    platform:
+      category === 'partner_brands'
+        ? thread.authorName || watchLinks[0]?.platform || 'Brand Campaign'
+        : watchLinks[0]?.platform || (thread.platform === 'youtube' ? 'YouTube' : thread.platform === 'x' ? 'GMMTV / X' : 'Official'),
+    description: text,
+    ...(thread.authorAvatarUrl ? { avatarUrl: thread.authorAvatarUrl } : {}),
+    ...(thread.authorBannerUrl ? { bannerUrl: thread.authorBannerUrl } : {}),
+    ...(thread.allPhotos.length > 0 ? { posterUrls: thread.allPhotos } : {}),
+    primaryLink: thread.platform === 'youtube' ? thread.sourceUrl : thread.sourceUrl || watchLinks[0]?.url,
+    ...(watchLinks.length > 0 ? { watchLinks } : {}),
+    ...(twitterUrl ? { twitterUrl } : {}),
+    ...(instagramUrl ? { instagramUrl } : {}),
+    ...(officialWebsiteUrl ? { officialWebsiteUrl } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    sourceName: formatSourceLabel(thread),
+    confidence: 'high' as const,
+    isPossibleDuplicate: dup.isPossibleDuplicate,
+    ...(dup.matchedExistingTitle ? { matchedExistingTitle: dup.matchedExistingTitle } : {}),
+  };
+}
+
+function buildFanClubCandidateFromThread(
+  thread: HydratedSocialThread,
+  idx: number,
+  todayBkk: string,
+  existingItems: Array<{ id?: string; title: string; subtitle?: string; link?: string }>,
+  existingFanClubs: Array<{ id: string; name: string; handle?: string }>
+) {
+  const anchorDate = thread.postedDateBkk || todayBkk;
+  const text = thread.combinedText || '';
+  const lower = text.toLowerCase();
+  const allUrls = extractAllUrlsFromThread(thread);
+  const members = detectMembersFromText(text, thread.authorHandle);
+  const actor = detectClubActor(members);
+  const country = detectCountryAndFlag(text);
+  const title = extractHeadlineTitle(thread);
+  const hashtags = extractHashtags(text);
+  const { location, locationUrl } = extractLocationInfo(text, allUrls);
+
+  let eventDate = '';
+  let eventEndDate: string | undefined;
+  let eventTime: string | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const spans = extractDatesFromLine(line, anchorDate);
+    if (spans.length > 0 && !eventDate) {
+      eventDate = spans[0].startDate;
+      eventEndDate = spans[0].endDate;
+      const t = extractTimesFromLine(line);
+      if (t.time) eventTime = t.time;
+    }
+  }
+
+  let eventCategory: 'cup_sleeve' | 'donation_drive' | 'watch_party' | 'gathering' | 'concert_support' | 'charity' | 'exhibit' | 'birthday' | 'other' = 'other';
+  if (/cup\s*sleeve|cupsleeve|cafe\s*event|คาเฟ่|คัพสลีฟ/i.test(lower)) eventCategory = 'cup_sleeve';
+  else if (/birthday|bday|hbd|วันเกิด/i.test(lower)) eventCategory = 'birthday';
+  else if (/watch\s*party|viewing\s*party|screening|ดูสด/i.test(lower)) eventCategory = 'watch_party';
+  else if (/charity|การกุศล|มูลนิธิ/i.test(lower)) eventCategory = 'charity';
+  else if (/donation|fundrais|โดเนท|สมทบทุน/i.test(lower)) eventCategory = 'donation_drive';
+  else if (/concert\s*support|fan\s*project|โปรเจกต์|โปรเจค/i.test(lower)) eventCategory = 'concert_support';
+  else if (/exhibit|gallery|นิทรรศการ/i.test(lower)) eventCategory = 'exhibit';
+  else if (/gathering|meetup|meet\s*up|มีตติ้ง/i.test(lower)) eventCategory = 'gathering';
+
+  const isClubEvent = Boolean(eventDate) || eventCategory !== 'other';
+  const entryType: 'club' | 'club_event' = isClubEvent ? 'club_event' : 'club';
+
+  const handleClean = thread.authorHandle ? `@${thread.authorHandle.replace(/^@/, '')}` : undefined;
+  const clubDisplayName = thread.authorName || handleClean || title;
+
+  // Try matching existing Fan Club by handle or name
+  let matchedClubId = '';
+  const handleLower = (thread.authorHandle || '').toLowerCase().replace(/^@/, '');
+  for (const c of existingFanClubs) {
+    const cHandle = (c.handle || '').toLowerCase().replace(/^@/, '');
+    if (handleLower && cHandle && (cHandle === handleLower || c.name.toLowerCase().includes(handleLower))) {
+      matchedClubId = c.id;
+      break;
+    }
+  }
+
+  const socials: Array<{ platform: string; label?: string; url: string }> = [];
+  const addSocial = (u: string) => {
+    const plat = inferSocialPlatformFromUrl(u);
+    if (!socials.some((s) => s.url === u)) {
+      socials.push({ platform: plat, url: u });
+    }
+  };
+  addSocial(thread.sourceUrl);
+  for (const u of allUrls) {
+    if (socials.length < 5) addSocial(u);
+  }
+
+  const funding = extractFundraisingNumbers(text);
+  const donationUrl = allUrls.find((u) => /forms\.gle|docs\.google\.com\/forms|paypal|ko-fi|gofundme|tmn|donate|lin\.ee/i.test(u));
+  const dup = findMatchingExistingItem(title, thread.sourceUrl, existingItems);
+
+  return {
+    id: `link-fc-${Date.now()}-${idx}`,
+    entryType,
+    sourceName: formatSourceLabel(thread),
+    sourceLink: thread.sourceUrl,
+    ...(thread.allPhotos.length > 0 ? { posterUrls: thread.allPhotos } : {}),
+    confidence: 'high' as const,
+    isPossibleDuplicate: dup.isPossibleDuplicate,
+    ...(dup.matchedExistingTitle ? { matchedExistingTitle: dup.matchedExistingTitle } : {}),
+    club: {
+      name: clubDisplayName,
+      ...(handleClean ? { handle: handleClean } : {}),
+      actor,
+      countryCode: country.countryCode,
+      countryName: country.countryName,
+      ...(country.city ? { city: country.city } : {}),
+      flagEmoji: country.flagEmoji,
+      description: text,
+      socials,
+      ...(hashtags ? { hashtags } : {}),
+    },
+    ...(entryType === 'club_event'
+      ? {
+          clubEvent: {
+            clubName: clubDisplayName,
+            ...(handleClean ? { clubHandle: handleClean } : {}),
+            ...(matchedClubId ? { matchedClubId } : {}),
+            title,
+            category: eventCategory,
+            date: eventDate || anchorDate,
+            ...(eventEndDate && eventEndDate > (eventDate || anchorDate) ? { endDate: eventEndDate } : {}),
+            ...(eventTime ? { time: eventTime } : {}),
+            ...(location ? { location } : {}),
+            ...(locationUrl ? { locationUrl } : {}),
+            description: text,
+            link: thread.sourceUrl,
+            ...(donationUrl ? { donationUrl } : {}),
+            ...(funding.targetAmount > 0
+              ? {
+                  hasFundraisingGoal: true,
+                  targetAmount: funding.targetAmount,
+                  currentAmount: funding.currentAmount,
+                  currency: funding.currency,
+                }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+function buildFoodSupportCandidateFromThread(
+  thread: HydratedSocialThread,
+  idx: number,
+  todayBkk: string,
+  existingItems: Array<{ id?: string; title: string; subtitle?: string; link?: string }>
+) {
+  const anchorDate = thread.postedDateBkk || todayBkk;
+  const text = thread.combinedText || '';
+  const lower = text.toLowerCase();
+  const allUrls = extractAllUrlsFromThread(thread);
+  const members = detectMembersFromText(text, thread.authorHandle);
+  const actor = detectClubActor(members);
+  const country = detectCountryAndFlag(text);
+  const title = extractHeadlineTitle(thread);
+  const hashtags = extractHashtags(text);
+  const { location } = extractLocationInfo(text, allUrls);
+
+  let supportType:
+    | 'food_truck'
+    | 'coffee_cart'
+    | 'snack_boxes'
+    | 'flower_stand'
+    | 'custom_cake'
+    | 'gifting'
+    | 'led_billboard'
+    | 'other' = 'food_truck';
+
+  if (/coffee\s*truck|coffee\s*cart|รถกาแฟ|ซุ้มกาแฟ/i.test(lower)) supportType = 'coffee_cart';
+  else if (/food\s*truck|ฟู้ดทรัค|รถอาหาร/i.test(lower)) supportType = 'food_truck';
+  else if (/snack\s*box|lunch\s*box|catering|ข้าวกล่อง|ขนม|เบรค/i.test(lower)) supportType = 'snack_boxes';
+  else if (/flower|bouquet|ดอกไม้|ช่อดอกไม้|แบ็คดรอป/i.test(lower)) supportType = 'flower_stand';
+  else if (/cake|เค้ก/i.test(lower)) supportType = 'custom_cake';
+  else if (/led|billboard|screen|จอบิลบอร์ด|จอ\s*led|ป้ายไฟ/i.test(lower)) supportType = 'led_billboard';
+  else if (/gift|ของขวัญ|โดเนท/i.test(lower)) supportType = 'gifting';
+
+  let status: 'open' | 'reached' | 'delivered' = 'open';
+  if (/delivered|completed|thank\s*you|ส่งมอบ|เรียบร้อยแล้ว|ขอบคุณทุกคน/i.test(lower)) status = 'delivered';
+  else if (/goal\s*reached|closed|ครบยอด|ปิดรับ/i.test(lower)) status = 'reached';
+
+  let eventDate = '';
+  let deadline = '';
+  for (const line of text.split(/\r?\n/)) {
+    const spans = extractDatesFromLine(line, anchorDate);
+    if (spans.length === 0) continue;
+    if (/deadline|ปิดรับ|ภายในวันที่|ถึงวันที่|close/i.test(line) && !deadline) {
+      deadline = spans[0].endDate || spans[0].startDate;
+    } else if (!eventDate) {
+      eventDate = spans[0].startDate;
+    }
+  }
+
+  const funding = extractFundraisingNumbers(text);
+  const organizerName = thread.authorName || (thread.authorHandle ? `@${thread.authorHandle}` : 'Fanbase Organizer');
+  const donationUrl = allUrls.find((u) => /forms\.gle|docs\.google\.com\/forms|paypal|ko-fi|gofundme|tmn|donate|lin\.ee/i.test(u));
+  const dup = findMatchingExistingItem(title, thread.sourceUrl, existingItems);
+
+  return {
+    id: `link-food-${Date.now()}-${idx}`,
+    title,
+    actor,
+    supportType,
+    status,
+    ...(eventDate ? { eventDate } : {}),
+    ...(deadline ? { deadline } : {}),
+    ...(location ? { location } : {}),
+    countryCode: country.countryCode,
+    countryName: country.countryName,
+    flagEmoji: country.flagEmoji,
+    organizerName,
+    organizerContactUrl: thread.sourceUrl,
+    description: text,
+    targetAmount: funding.targetAmount,
+    currentAmount: funding.currentAmount,
+    currency: funding.currency,
+    ...(donationUrl ? { donationUrl } : {}),
+    announcementUrl: thread.sourceUrl,
+    ...(thread.allPhotos.length > 0 ? { proofPhotos: thread.allPhotos } : {}),
+    ...(hashtags ? { hashtags } : {}),
+    sourceName: formatSourceLabel(thread),
+    confidence: 'high' as const,
+    isPossibleDuplicate: dup.isPossibleDuplicate,
+    ...(dup.matchedExistingTitle ? { matchedExistingTitle: dup.matchedExistingTitle } : {}),
+  };
+}
+
+const GENERIC_CAMPAIGN_HASHTAGS = new Set([
+  '#gmmtv',
+  '#jimmysea',
+  '#jimmy',
+  '#sea',
+  '#sea_tawinan',
+  '#seatawinan',
+  '#jimmyyjp',
+  '#jitaraphol',
+  '#avocean',
+  '#จิมมี่ซี',
+  '#จิมมี่',
+  '#ซีทวินันท์',
+  '#อะโวเชี่ยน',
+]);
+
+function extractCampaignHashtags(text: string): Set<string> {
+  const matches = text.match(/#[A-Za-z0-9_\u0E00-\u0E7F]+/g) || [];
+  const tags = new Set<string>();
+  for (const tag of matches) {
+    const low = tag.toLowerCase();
+    if (low.length >= 4 && !GENERIC_CAMPAIGN_HASHTAGS.has(low)) {
+      tags.add(low);
+    }
+  }
+  return tags;
+}
+
+function getThreadSortKey(th: HydratedSocialThread): string {
+  const firstId = th.parts[0]?.id;
+  if (firstId && /^\d+$/.test(firstId)) {
+    return firstId.padStart(25, '0');
+  }
+  return th.postedDateBkk || '9999-99-99';
+}
+
+function combineThreadPair(target: HydratedSocialThread, incoming: HydratedSocialThread): HydratedSocialThread {
+  const partMap = new Map<string, HydratedSocialThread['parts'][number]>();
+  for (const p of [...target.parts, ...incoming.parts]) {
+    const key = p.id || p.url;
+    if (!partMap.has(key)) partMap.set(key, p);
+  }
+  const combinedParts = [...partMap.values()].sort((a, b) => {
+    const aNum = Boolean(a.id && /^\d+$/.test(a.id));
+    const bNum = Boolean(b.id && /^\d+$/.test(b.id));
+    if (aNum && bNum) {
+      return a.id!.length !== b.id!.length ? a.id!.length - b.id!.length : a.id!.localeCompare(b.id!);
+    }
+    // Keep status posts before bare profile entries so the announcement post leads
+    if (aNum && !bNum) return -1;
+    if (!aNum && bNum) return 1;
+    return 0;
+  });
+  const allPhotos: string[] = [];
+  for (const p of combinedParts) {
+    for (const ph of p.photos) {
+      if (!allPhotos.includes(ph)) allPhotos.push(ph);
+    }
+  }
+  const hasStatusPost = combinedParts.some((p) => Boolean(p.id));
+  const textParts = hasStatusPost
+    ? combinedParts.filter((p) => Boolean(p.id)).map((p) => p.text).filter(Boolean)
+    : combinedParts.map((p) => p.text).filter(Boolean);
+  const combinedText = textParts.join('\n\n---\n\n');
+  const resolvedMap = new Map<string, string>();
+  for (const rl of [...(target.resolvedLinks || []), ...(incoming.resolvedLinks || [])]) {
+    resolvedMap.set(rl.shortUrl, rl.resolvedUrl);
+  }
+  const leadPageTitle = hasStatusPost
+    ? (target.parts.some((p) => Boolean(p.id)) ? target.pageTitle : undefined) ||
+      (incoming.parts.some((p) => Boolean(p.id)) ? incoming.pageTitle : undefined)
+    : target.pageTitle || incoming.pageTitle;
+  return {
+    ...target,
+    sourceUrl: combinedParts[0]?.url || target.sourceUrl,
+    authorName: target.authorName || incoming.authorName,
+    authorAvatarUrl: target.authorAvatarUrl || incoming.authorAvatarUrl,
+    authorBannerUrl: target.authorBannerUrl || incoming.authorBannerUrl,
+    pageTitle: leadPageTitle,
+    postedDateBkk: target.postedDateBkk || incoming.postedDateBkk,
+    parts: combinedParts,
+    allPhotos,
+    combinedText,
+    resolvedLinks:
+      resolvedMap.size > 0
+        ? [...resolvedMap.entries()].map(([shortUrl, resolvedUrl]) => ({ shortUrl, resolvedUrl }))
+        : undefined,
+  };
+}
+
+// Merge pasted links that belong to the same thread, same-author same-day/campaign burst, or when combineIntoSingle is enabled
+function mergeRelatedThreads(
+  threads: HydratedSocialThread[],
+  combineIntoSingle = false
+): HydratedSocialThread[] {
+  if (threads.length <= 1) return threads;
+
+  // Sort chronologically first so the earliest/lead announcement becomes the primary title & hero photo
+  const sorted = [...threads].sort((a, b) => getThreadSortKey(a).localeCompare(getThreadSortKey(b)));
+
+  if (combineIntoSingle) {
+    return [sorted.reduce((acc, next) => combineThreadPair(acc, next))];
+  }
+
+  const merged: HydratedSocialThread[] = [];
+  for (const th of sorted) {
+    const thIds = new Set(th.parts.map((p) => p.id).filter(Boolean));
+    const thCampaignTags = extractCampaignHashtags(th.combinedText);
+    const thIsBareXProfile = th.platform === 'x' && th.parts.every((p) => !p.id);
+
+    const existingIdx = merged.findIndex((m) => {
+      const sameHandle =
+        Boolean(m.authorHandle && th.authorHandle) &&
+        m.authorHandle.toLowerCase() === th.authorHandle.toLowerCase();
+
+      // 1. Overlapping X status IDs (same self-reply thread)
+      if (
+        m.platform === 'x' &&
+        th.platform === 'x' &&
+        sameHandle &&
+        m.parts.some((p) => p.id && thIds.has(p.id))
+      ) {
+        return true;
+      }
+
+      // 2. Bare X profile link merged with status post(s) from the same X account
+      if (
+        m.platform === 'x' &&
+        th.platform === 'x' &&
+        sameHandle &&
+        (thIsBareXProfile || m.parts.every((p) => !p.id))
+      ) {
+        return true;
+      }
+
+      // 3. Same author posting multiple standalone posts on the same day / within 1 day (e.g. brand launch burst)
+      if (
+        sameHandle &&
+        m.postedDateBkk &&
+        th.postedDateBkk &&
+        daysBetweenDateKeys(m.postedDateBkk, th.postedDateBkk) <= 1
+      ) {
+        return true;
+      }
+
+      // 4. Same author sharing a specific campaign hashtag
+      if (sameHandle && thCampaignTags.size > 0) {
+        const mTags = extractCampaignHashtags(m.combinedText);
+        for (const tag of thCampaignTags) {
+          if (mTags.has(tag)) return true;
+        }
+      }
+
+      return false;
+    });
+
+    if (existingIdx === -1) {
+      merged.push(th);
+    } else {
+      merged[existingIdx] = combineThreadPair(merged[existingIdx], th);
+    }
+  }
+  return merged;
+}
 
 // Runtime-agnostic server translation handler (works in Node Express and Cloudflare Workers)
 export async function runServerTranslate(
@@ -888,1036 +2463,13 @@ ${text}`,
   }
 }
 
-function inferSocialPlatformFromUrl(url: string): string {
-  const lower = url.toLowerCase();
-  if (lower.includes('x.com') || lower.includes('twitter.com')) return 'x';
-  if (lower.includes('instagram.com')) return 'instagram';
-  if (lower.includes('threads.net') || lower.includes('threads.com')) return 'threads';
-  if (lower.includes('tiktok.com')) return 'tiktok';
-  if (lower.includes('facebook.com') || lower.includes('fb.com') || lower.includes('fb.me')) return 'facebook';
-  if (lower.includes('line.me/ti/g2') || lower.includes('openchat')) return 'line_openchat';
-  if (lower.includes('line.me') || lower.includes('lin.ee')) return 'line';
-  if (lower.includes('whatsapp.com') || lower.includes('wa.me')) return 'whatsapp';
-  if (lower.includes('t.me') || lower.includes('telegram.')) return 'telegram';
-  if (lower.includes('discord.gg') || lower.includes('discord.com')) return 'discord';
-  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'youtube';
-  if (lower.includes('weibo.com')) return 'weibo';
-  if (lower.startsWith('mailto:')) return 'email';
-  return 'web';
-}
-
-function inferProjectWatchPlatform(url: string): { platform: string; label: string } {
-  const lower = url.toLowerCase();
-  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return { platform: 'YouTube', label: 'YouTube' };
-  if (lower.includes('spotify.com')) return { platform: 'Spotify', label: 'Spotify' };
-  if (lower.includes('music.apple.com') || lower.includes('apple.com')) return { platform: 'Apple Music', label: 'Apple Music' };
-  if (lower.includes('netflix.com')) return { platform: 'Netflix', label: 'Netflix' };
-  if (lower.includes('viki.com')) return { platform: 'Viki', label: 'Viki' };
-  if (lower.includes('iq.com') || lower.includes('iqiyi.com')) return { platform: 'iQiyi', label: 'iQIYI' };
-  if (lower.includes('viu.com')) return { platform: 'Viu', label: 'Viu' };
-  if (lower.includes('wetv.')) return { platform: 'WeTV', label: 'WeTV' };
-  if (lower.includes('gagaoolala.com')) return { platform: 'GagaOOLala', label: 'GagaOOLala' };
-  if (lower.includes('disneyplus.com') || lower.includes('hotstar.com')) return { platform: 'Disney+', label: 'Disney+' };
-  if (lower.includes('trueid.')) return { platform: 'TrueID', label: 'TrueID' };
-  if (lower.includes('oned.net') || lower.includes('one31.')) return { platform: 'One31', label: 'oneD' };
-  if (lower.includes('bilibili.')) return { platform: 'Bilibili', label: 'Bilibili' };
-  if (lower.includes('gmm-tv.com')) return { platform: 'GMMTV', label: 'GMMTV' };
-  if (lower.includes('instagram.com')) return { platform: 'Instagram', label: 'Instagram' };
-  if (lower.includes('x.com') || lower.includes('twitter.com')) return { platform: 'X', label: 'X / Twitter' };
-  if (lower.includes('tiktok.com')) return { platform: 'TikTok', label: 'TikTok' };
-  if (lower.includes('facebook.com')) return { platform: 'Facebook', label: 'Facebook' };
-  return { platform: 'Website', label: 'Official Link' };
-}
-
-function normalizeTextForDupMatch(str: string): string {
-  return str
-    .toLowerCase()
-    .replace(/[^a-z0-9\u0E00-\u0E7F]+/g, ' ')
-    .trim();
-}
-
-function extractDistinctDupTokens(str: string): string[] {
-  return normalizeTextForDupMatch(str)
-    .split(' ')
-    .filter((w) => w.length >= 3 && !GENERIC_DUP_STOPWORDS.has(w));
-}
-
-function sanitizeNumberValue(raw: unknown, fallback = 0): number {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.round(raw);
-  if (typeof raw === 'string') {
-    const cleaned = raw.replace(/[^0-9.]/g, '');
-    const parsed = Number(cleaned);
-    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
-  }
-  return fallback;
-}
-
-// Handles Owner-Only scanning for Projects, Fan Clubs (and Fan Club Events), and Food Support
-async function runNonScheduleHubScan(params: {
-  ai: GoogleGenAI;
-  section: 'projects' | 'fanclubs' | 'food_support';
-  safeFocus: 'all' | 'jimmy' | 'sea' | 'avocean';
-  safeTopic: string;
-  projectCategoryFocus: string;
-  todayBkk: string;
-  sanitizedSourceUrls: string[];
-  hydratedInputThreads: HydratedSocialThread[];
-  hydratedSourceUrlSet: Set<string>;
-  existingItems: Array<{ id?: string; title: string; subtitle?: string; link?: string }>;
-  existingFanClubs: Array<{ id: string; name: string; handle?: string }>;
-}): Promise<ApiHandlerResult> {
-  const {
-    ai,
-    section,
-    safeFocus,
-    safeTopic,
-    projectCategoryFocus,
-    todayBkk,
-    sanitizedSourceUrls,
-    hydratedInputThreads,
-    hydratedSourceUrlSet,
-    existingItems,
-    existingFanClubs,
-  } = params;
-
-  const targetArtistsText =
-    safeFocus === 'jimmy'
-      ? 'Jimmy Jitaraphol Potiwihok (จิมมี่ จิตรพล, @jimmyyjp_, GMMTV)'
-      : safeFocus === 'sea'
-        ? 'Sea Tawinan Anukoolprasert (ซี ทวินันท์, @sea_tawinan, GMMTV)'
-        : safeFocus === 'avocean'
-          ? 'Avocean (อะโวเชี่ยน, @avocean_GMMTV, JimmySea official GMMTV mascot)'
-          : 'Jimmy Jitaraphol Potiwihok (จิมมี่ จิตรพล, @jimmyyjp_), Sea Tawinan Anukoolprasert (ซี ทวินันท์, @sea_tawinan), JimmySea (จิมมี่ซี), and Avocean (อะโวเชี่ยน, @avocean_GMMTV)';
-
-  const existingListText =
-    existingItems.length > 0
-      ? existingItems
-          .slice(0, 120)
-          .map((item) => `- ${item.title}${item.subtitle ? ` (${item.subtitle})` : ''}`)
-          .join('\n')
-      : '(none provided)';
-
-  const existingClubsListText =
-    existingFanClubs.length > 0
-      ? existingFanClubs
-          .slice(0, 80)
-          .map((c) => `- [id: ${c.id}] ${c.name}${c.handle ? ` (${c.handle})` : ''}`)
-          .join('\n')
-      : '(none provided)';
-
-  const sourceUrlsSection =
-    sanitizedSourceUrls.length > 0
-      ? `\nSPECIFIC POST / PAGE URLS PROVIDED BY THE OWNER:\n${sanitizedSourceUrls.map((u, idx) => `${idx + 1}. ${u}`).join('\n')}\n`
-      : '';
-
-  const hydratedContextSection =
-    hydratedInputThreads.length > 0
-      ? `\nEXTRACTED FULL POST / THREAD & PHOTO DATA FROM PROVIDED LINKS:\n${hydratedInputThreads
-          .map(
-            (th, idx) =>
-              `--- Post/Thread #${idx + 1} (Platform: ${th.platform.toUpperCase()}, Author: @${th.authorHandle}, URL: ${th.sourceUrl}) ---\n${th.combinedText}\n${
-                th.resolvedLinks && th.resolvedLinks.length > 0
-                  ? `Resolved Short Links inside Post:\n${th.resolvedLinks.map((rl) => `- ${rl.shortUrl} -> ${rl.resolvedUrl}`).join('\n')}\n`
-                  : ''
-              }Attached Photos (${th.allPhotos.length}):\n${th.allPhotos.map((p) => `- ${p}`).join('\n') || '(none)'}`
-          )
-          .join('\n\n')}\n`
-      : '';
-
-  let prompt = '';
-  let sectionWindowLabel = '';
-
-  if (section === 'projects') {
-    const safeCatHint =
-      projectCategoryFocus && projectCategoryFocus !== 'all' && VALID_PROJECT_CATEGORIES.has(projectCategoryFocus)
-        ? `Category focus: "${projectCategoryFocus}".`
-        : 'All project categories (shows, guest_appearances, movies, music_videos, owned_brands, partner_brands).';
-
-    sectionWindowLabel =
-      sanitizedSourceUrls.length > 0 ? 'Direct Post / Link Extraction (Projects)' : 'Web Discovery • Projects & Ventures';
-
-    const projectsSchema = `Return ONLY a valid JSON object matching this exact structure (no markdown commentary outside the JSON):
-{
-  "scanNote": "1-2 short sentences summarizing what projects, series, music videos, guest appearances, or brand deals were found.",
-  "projects": [
-    {
-      "title": "Official Project / Show / MV / Brand Title in original language (do NOT translate)",
-      "englishTitle": "English title if different from title, otherwise empty string",
-      "thaiTitle": "Thai script title if applicable, otherwise empty string",
-      "category": "shows | guest_appearances | movies | music_videos | owned_brands | partner_brands",
-      "artist": "jimmysea | jimmy | sea | avocean",
-      "status": "released | upcoming | ongoing | active | guest",
-      "year": "e.g. 2026 or Dec 2026 – Feb 2027",
-      "releaseDate": "YYYY-MM-DD if known, otherwise empty string",
-      "role": "General role or endorsement title (e.g. Presenter, Friend of the Brand, Guest)",
-      "jimmyRole": "Jimmy's character/role if duo drama/movie, otherwise empty string",
-      "seaRole": "Sea's character/role if duo drama/movie, otherwise empty string",
-      "director": "Director name if drama/movie/MV, otherwise empty string",
-      "episodeCount": "Episode count if series (e.g. 12 Episodes), otherwise empty string",
-      "platform": "Primary platform/channel (e.g. GMM25, YouTube, Netflix, iQIYI, Brand Campaign)",
-      "description": "Full original-language post/synopsis/announcement verbatim (DO NOT translate to English).",
-      "posterUrls": ["https://..."],
-      "primaryLink": "https://...",
-      "watchLinks": [{ "label": "YouTube / Official Trailer / Spotify / Brand Page", "platform": "YouTube", "url": "https://..." }],
-      "twitterUrl": "https://x.com/... if official show/brand X account",
-      "instagramUrl": "https://instagram.com/... if official show/brand IG account",
-      "officialWebsiteUrl": "https://... if official website",
-      "tags": ["GMMTV", "2026"],
-      "sourceName": "X (@GMMTV) / YouTube / Instagram / Brand",
-      "confidence": "high"
-    }
-  ]
-}`;
-
-    prompt =
-      sanitizedSourceUrls.length > 0
-        ? `You are a factual filmography, music, and brand-partnership extractor for Thai GMMTV actors Jimmy Jitaraphol, Sea Tawinan, JimmySea, and their official mascot Avocean.
-Today in Bangkok (UTC+7) is ${todayBkk}.
-Extract EVERY real project (TV series/drama, guest appearance/variety show, movie, music video/OST/single, owned brand venture, or partner brand endorsement/presenter deal) announced in the specific URL(s) provided below.
-${safeTopic ? `Extra focus / notes: "${safeTopic}"` : ''}${sourceUrlsSection}${hydratedContextSection}
-
-CRITICAL EXTRACTION RULES:
-1. PRESERVE ORIGINAL LANGUAGE VERBATIM: Keep "title" and "description" in the EXACT original language, emojis, spacing, line breaks, and URLs of the post/announcement. NEVER translate Thai or other languages into English.
-2. INCLUDE EVERY PHOTO: Put ALL attached photo URLs from the post/thread/video into "posterUrls" verbatim.
-3. CATEGORY: Choose ONLY one of: "shows" (main lead dramas/series), "guest_appearances" (variety/talk shows/guest roles), "movies" (theatrical/films), "music_videos" (OSTs/singles/MVs), "owned_brands" (personal businesses like Jimmy's/Sea's own brands), "partner_brands" (brand ambassadors, presenters, collabs, endorsements).
-4. ARTIST: Choose ONLY one of: "jimmysea" (both Jimmy & Sea), "jimmy", "sea", or "avocean".
-5. STATUS: Choose ONLY one of: "released", "upcoming", "ongoing", "active", "guest".
-6. LINKS: Put the source link or official video/page link into "primaryLink", and include verified streaming/watch/brand links in "watchLinks", plus official social links if present.
-
-${projectsSchema}`
-        : `You are a factual filmography, music, and brand-partnership researcher for ${targetArtistsText}.
-Today in Bangkok (UTC+7) is ${todayBkk}.
-${safeCatHint}
-${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
-Search the web in English and Thai for NEWLY ANNOUNCED or MISSING series/dramas, guest appearances/variety shows, movies, music videos/OSTs/singles, owned brands, and partner brand endorsements/presenters for ${targetArtistsText} that are NOT already in the existing catalog below.
-
-CRITICAL RULES:
-1. STRICTLY EXCLUDE ALREADY-CATALOGED PROJECTS listed below.
-2. PRESERVE ORIGINAL LANGUAGE: Keep original-language titles/descriptions verbatim without translating.
-3. STRICT FACTUALITY: Only return REAL, verifiable projects from your web search. Never invent titles, roles, or URLs. If no new projects are found, return "projects": [].
-4. Convert Thai Buddhist years accurately (2569 = 2026; 2570 = 2027).
-
-Already in Projects Hub (DO NOT REPEAT THESE):
-${existingListText}
-
-${projectsSchema}`;
-  } else if (section === 'fanclubs') {
-    sectionWindowLabel =
-      sanitizedSourceUrls.length > 0 ? 'Direct Post / Link Extraction (Fan Clubs)' : 'Web Discovery • Fan Clubs & Fan Events';
-
-    const fanClubsSchema = `Return ONLY a valid JSON object matching this exact structure (no markdown commentary outside the JSON):
-{
-  "scanNote": "1-2 short sentences summarizing what fan clubs or fan club events/projects were found.",
-  "fanClubs": [
-    {
-      "entryType": "club | club_event",
-      "confidence": "high",
-      "sourceName": "X (@handle) / Instagram / Facebook",
-      "sourceLink": "https://...",
-      "posterUrls": ["https://..."],
-      "club": {
-        "name": "Fan Club Name in original language",
-        "handle": "@handle",
-        "actor": "everyone | jimmysea | duo | jimmy | sea | avocean | jimmy_avocean | sea_avocean",
-        "countryCode": "TH | PH | JP | CN | HK | TW | VN | ID | MY | SG | KR | US | LATAM | GLOBAL",
-        "countryName": "Thailand | Philippines | Global / International | etc.",
-        "city": "Optional city (e.g. Bangkok, Manila)",
-        "flagEmoji": "🇹🇭",
-        "description": "Original-language bio / introduction verbatim (DO NOT translate).",
-        "socials": [{ "platform": "x | instagram | tiktok | facebook | youtube | line | line_openchat | telegram | discord | weibo | threads | web", "label": "X / Twitter", "url": "https://..." }],
-        "hashtags": "#JimmySea #AVOCEAN",
-        "tags": ["Official", "Fanbase"]
-      },
-      "clubEvent": {
-        "clubName": "Organizing Fan Club Name",
-        "clubHandle": "@organizer_handle",
-        "matchedClubId": "Exact id from Existing Fan Clubs list if this organizer matches one, otherwise empty string",
-        "title": "Fan Event / Cup Sleeve / Birthday Cafe / Watch Party Title in original language",
-        "category": "cup_sleeve | donation_drive | watch_party | gathering | concert_support | charity | exhibit | birthday | other",
-        "date": "YYYY-MM-DD",
-        "endDate": "YYYY-MM-DD if multi-day, otherwise empty string",
-        "time": "e.g. 11:00 AM - 5:00 PM",
-        "location": "Physical cafe / venue / city (leave empty string if online-only)",
-        "locationUrl": "https://www.google.com/maps/... for physical venue (empty if online-only)",
-        "description": "Full original-language announcement verbatim (DO NOT translate).",
-        "link": "https://...",
-        "donationUrl": "https://... if donation/order/RSVP form link exists",
-        "hasFundraisingGoal": false,
-        "targetAmount": 0,
-        "currentAmount": 0,
-        "currency": "THB"
-      }
-    }
-  ]
-}`;
-
-    prompt =
-      sanitizedSourceUrls.length > 0
-        ? `You are a factual fan-community extractor for the official fan hub of Thai GMMTV actors Jimmy Jitaraphol, Sea Tawinan, JimmySea, and their mascot Avocean.
-Today in Bangkok (UTC+7) is ${todayBkk}.
-Inspect the pasted link(s) below and extract either:
-- "entryType": "club_event" — if the post announces a fan club event, cup sleeve cafe, birthday cafe/exhibit, watch party, gathering, fan giveaway, charity/donation drive, or concert fan support project organized by a fanbase! Fill "clubEvent" (and match "matchedClubId" against Existing Fan Clubs if the organizer matches one; also fill "club" with basic organizer details in case the Owner wants to create a new club entry).
-- "entryType": "club" — if the link is a fan club profile/introduction/directory announcement for a JimmySea / Jimmy / Sea / Avocean fanbase! Fill "club".
-${safeTopic ? `Extra focus / notes: "${safeTopic}"` : ''}${sourceUrlsSection}${hydratedContextSection}
-
-Existing Fan Clubs in Hub (match "matchedClubId" when an event belongs to one of these):
-${existingClubsListText}
-
-CRITICAL EXTRACTION RULES:
-1. PRESERVE ORIGINAL LANGUAGE, EMOJIS & SPACING VERBATIM: NEVER translate Thai, Japanese, Chinese, Tagalog, Spanish, etc. into English! Keep original text intact in "description" and "title".
-2. INCLUDE EVERY ATTACHED PHOTO from the post/thread in "posterUrls" verbatim.
-3. For physical venues (cafes, malls, halls), include "location" and search for a verified Google Maps URL in "locationUrl".
-4. Convert Thai Buddhist Era years accurately (2569 / 69 = 2026; 2570 / 70 = 2027) to YYYY-MM-DD.
-
-${fanClubsSchema}`
-        : `You are a factual fan-community researcher for ${targetArtistsText}.
-Today in Bangkok (UTC+7) is ${todayBkk}.
-${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
-Search the web in English and Thai for:
-1. Active JimmySea / Jimmy / Sea / Avocean official or regional fan clubs / fanbases NOT already listed below ("entryType": "club").
-2. Newly announced fan club events (cup sleeve cafes, birthday projects, watch parties, gatherings, concert fan projects, fan exhibits) ("entryType": "club_event").
-
-Existing Fan Clubs in Hub (DO NOT repeat existing clubs as entryType "club"; DO match "matchedClubId" if an event is organized by one of them):
-${existingClubsListText}
-
-CRITICAL RULES:
-1. PRESERVE ORIGINAL LANGUAGE VERBATIM (do NOT translate).
-2. STRICT FACTUALITY: Only return real, verifiable fan clubs or fan events from search results. Never invent handles, dates, or links. If nothing new is found, return "fanClubs": [].
-3. Convert Thai Buddhist years accurately (2569 = 2026; 2570 = 2027).
-
-${fanClubsSchema}`;
-  } else {
-    // section === 'food_support'
-    sectionWindowLabel =
-      sanitizedSourceUrls.length > 0 ? 'Direct Post / Link Extraction (Food Support)' : 'Web Discovery • Food Support Projects';
-
-    const foodSchema = `Return ONLY a valid JSON object matching this exact structure (no markdown commentary outside the JSON):
-{
-  "scanNote": "1-2 short sentences summarizing what food support / coffee truck / flower stand / gifting / LED projects were found.",
-  "foodProjects": [
-    {
-      "title": "Food Support / Project Title in original language (do NOT translate)",
-      "actor": "everyone | jimmysea | duo | jimmy | sea | avocean | jimmy_avocean | sea_avocean",
-      "supportType": "food_truck | coffee_cart | snack_boxes | flower_stand | custom_cake | gifting | led_billboard | other",
-      "customSupportType": "Only if supportType is other, otherwise empty string",
-      "status": "open | reached | delivered",
-      "eventName": "Related drama filming, fan meeting, birthday, or event name",
-      "eventDate": "YYYY-MM-DD if known, otherwise empty string",
-      "deadline": "YYYY-MM-DD donation deadline if announced, otherwise empty string",
-      "location": "Venue / filming location / city if known",
-      "countryCode": "TH | PH | HK | JP | CN | TW | VN | GLOBAL",
-      "countryName": "Thailand | Philippines | Hong Kong | Global / International | etc.",
-      "flagEmoji": "🇹🇭",
-      "organizerName": "Fanbase or organizer name",
-      "organizerContactUrl": "https://x.com/... or IG/contact link of organizer",
-      "description": "Full original-language post/thread announcement verbatim (DO NOT translate).",
-      "targetAmount": 0,
-      "currentAmount": 0,
-      "currency": "THB | PHP | USD | HKD | JPY | CNY | VND | IDR | MYR | SGD",
-      "donationUrl": "https://... donation form / Ko-fi / PayPal / bank info post URL",
-      "announcementUrl": "https://... original X/IG/FB post URL",
-      "proofPhotos": ["https://..."],
-      "deliveryNotes": "Any delivery confirmation or menu summary in original language if already delivered, otherwise empty string",
-      "hashtags": "#JimmySea #AVOCEAN",
-      "tags": ["FoodSupport"],
-      "sourceName": "X (@handle) / Instagram / Facebook",
-      "confidence": "high"
-    }
-  ]
-}`;
-
-    prompt =
-      sanitizedSourceUrls.length > 0
-        ? `You are a factual fan Food Support & Gifting project extractor for Thai GMMTV actors Jimmy Jitaraphol, Sea Tawinan, JimmySea, and their mascot Avocean.
-Today in Bangkok (UTC+7) is ${todayBkk}.
-Extract EVERY real food support, coffee truck, snack box, flower stand, custom cake, gifting, or LED billboard fan support project announced in the link(s) provided below.
-${safeTopic ? `Extra focus / notes: "${safeTopic}"` : ''}${sourceUrlsSection}${hydratedContextSection}
-
-CRITICAL EXTRACTION RULES:
-1. PRESERVE ORIGINAL LANGUAGE, EMOJIS & SPACING VERBATIM: NEVER translate Thai or other languages into English in "title", "description", or "deliveryNotes".
-2. INCLUDE EVERY ATTACHED PHOTO from the post/thread in "proofPhotos" verbatim.
-3. SUPPORT TYPE: Choose ONLY one of: "food_truck", "coffee_cart", "snack_boxes", "flower_stand", "custom_cake", "gifting", "led_billboard", "other".
-4. STATUS: "open" (still accepting donations/upcoming), "reached" (goal reached/closed awaiting delivery), or "delivered" (already delivered with proof photos).
-5. AMOUNTS & CURRENCY: Extract numeric "targetAmount" and "currentAmount" if explicitly stated (otherwise 0), and the 3-letter currency code (default "THB").
-6. Convert Thai Buddhist years accurately (2569 / 69 = 2026; 2570 / 70 = 2027) to YYYY-MM-DD for "eventDate" and "deadline".
-
-${foodSchema}`
-        : `You are a factual fan Food Support & Gifting researcher for ${targetArtistsText}.
-Today in Bangkok (UTC+7) is ${todayBkk}.
-${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
-Search the web in English and Thai (e.g. "Food Support JimmySea", "ฟู้ดซัพพอร์ต จิมมี่ซี", "JimmySea coffee truck", "Avocean food support", "JimmySea birthday LED project") for NEWLY ANNOUNCED or RECENT fan food support, coffee carts, snack boxes, flower stands, cakes, gifting, or LED billboard projects NOT already listed below.
-
-Already in Food Support Hub (DO NOT REPEAT THESE):
-${existingListText}
-
-CRITICAL RULES:
-1. PRESERVE ORIGINAL LANGUAGE VERBATIM (do NOT translate).
-2. STRICT FACTUALITY: Only return real, verifiable support projects found in search. Never invent amounts, organizers, or URLs. If nothing new is found, return "foodProjects": [].
-3. Convert Thai Buddhist years accurately (2569 = 2026; 2570 = 2027).
-
-${foodSchema}`;
-  }
-
-  const allSourceUrlsHydrated =
-    sanitizedSourceUrls.length > 0 && sanitizedSourceUrls.every((u) => hydratedSourceUrlSet.has(u));
-
-  let resp: any;
-  if (sanitizedSourceUrls.length > 0 && !allSourceUrlsHydrated) {
-    try {
-      resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          tools: [{ googleSearch: {} }, { urlContext: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-    } catch {
-      resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-    }
-  } else {
-    resp = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
-    });
-  }
-
-  const rawText = resp?.text?.trim() || '';
-  const parsed = extractJsonObject(rawText);
-  const modelNote = typeof parsed?.scanNote === 'string' ? parsed.scanNote.trim().slice(0, 260) : '';
-
-  const groundingSources: Array<{ title: string; uri: string }> = [];
-  const seenUris = new Set<string>();
-  for (const u of sanitizedSourceUrls) {
-    seenUris.add(u);
-    groundingSources.push({ title: u, uri: u });
-  }
-  const rawChunks = (resp as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-  if (Array.isArray(rawChunks)) {
-    for (const chunk of rawChunks) {
-      const uri = sanitizeHttpUrl(chunk?.web?.uri);
-      if (!uri || seenUris.has(uri)) continue;
-      seenUris.add(uri);
-      const title =
-        typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
-          ? chunk.web.title.trim().slice(0, 140)
-          : uri;
-      groundingSources.push({ title, uri });
-      if (groundingSources.length >= 16) break;
-    }
-  }
-
-  // Helper to hydrate & enrich any candidate with verbatim X/IG/YouTube text & photos
-  const xHydrationByStatusId = new Map<string, HydratedSocialThread | null>();
-  const igHydrationByShortcode = new Map<string, HydratedSocialThread | null>();
-  const ytHydrationById = new Map<string, HydratedSocialThread | null>();
-  for (const th of hydratedInputThreads) {
-    if (th.platform === 'x') {
-      for (const part of th.parts) {
-        const sid = extractXStatusId(part.url);
-        if (sid) xHydrationByStatusId.set(sid, th);
-      }
-      const rootSid = extractXStatusId(th.sourceUrl);
-      if (rootSid) xHydrationByStatusId.set(rootSid, th);
-    } else if (th.platform === 'instagram') {
-      const sc = extractInstagramShortcode(th.sourceUrl);
-      if (sc) igHydrationByShortcode.set(sc, th);
-    } else if (th.platform === 'youtube') {
-      const vid = extractYouTubeVideoId(th.sourceUrl);
-      if (vid) ytHydrationById.set(vid, th);
-    }
-  }
-
-  const enrichWithHydratedMedia = async (
-    candidateUrls: string[],
-    rawPhotos: unknown[],
-    fallbackDescription: string,
-    totalCandidatesCount: number
-  ): Promise<{ photos: string[]; description: string }> => {
-    const photos: string[] = [];
-    const addPhoto = (u: unknown) => {
-      const clean = sanitizePublicWebUrl(u);
-      if (clean && !photos.includes(clean) && photos.length < 12) photos.push(clean);
-    };
-    for (const p of rawPhotos) addPhoto(p);
-
-    const matchedTexts: string[] = [];
-    const seenUrls = new Set<string>();
-
-    for (const u of candidateUrls.slice(0, 4)) {
-      if (X_STATUS_URL_REGEX.test(u)) {
-        const sid = extractXStatusId(u);
-        if (!sid) continue;
-        let hydrated = xHydrationByStatusId.get(sid);
-        if (hydrated === undefined) {
-          hydrated = await hydrateXStatusThread(u);
-          xHydrationByStatusId.set(sid, hydrated);
-        }
-        if (hydrated) {
-          for (const ph of hydrated.allPhotos) addPhoto(ph);
-          for (const part of hydrated.parts) {
-            const key = part.url.toLowerCase();
-            if (part.text && !seenUrls.has(key)) {
-              seenUrls.add(key);
-              matchedTexts.push(part.text);
-            }
-          }
-        }
-      } else if (INSTAGRAM_POST_URL_REGEX.test(u)) {
-        const sc = extractInstagramShortcode(u);
-        if (!sc) continue;
-        let hydrated = igHydrationByShortcode.get(sc);
-        if (hydrated === undefined) {
-          hydrated = await hydrateInstagramPost(u);
-          igHydrationByShortcode.set(sc, hydrated);
-        }
-        if (hydrated) {
-          for (const ph of hydrated.allPhotos) addPhoto(ph);
-          for (const part of hydrated.parts) {
-            const key = part.url.toLowerCase();
-            if (part.text && !seenUrls.has(key)) {
-              seenUrls.add(key);
-              matchedTexts.push(part.text);
-            }
-          }
-        }
-      } else if (YOUTUBE_VIDEO_URL_REGEX.test(u)) {
-        const vid = extractYouTubeVideoId(u);
-        if (!vid) continue;
-        let hydrated = ytHydrationById.get(vid);
-        if (hydrated === undefined) {
-          hydrated = await hydrateYouTubeVideo(u);
-          ytHydrationById.set(vid, hydrated);
-        }
-        if (hydrated) {
-          for (const ph of hydrated.allPhotos) addPhoto(ph);
-        }
-      }
-    }
-
-    let description = fallbackDescription;
-    if (matchedTexts.length > 0) {
-      description = matchedTexts.join('\n\n').slice(0, 5000);
-    } else if (totalCandidatesCount === 1 && hydratedInputThreads.length > 0) {
-      const fbTexts: string[] = [];
-      for (const th of hydratedInputThreads) {
-        for (const ph of th.allPhotos) addPhoto(ph);
-        if (th.platform !== 'youtube') {
-          for (const part of th.parts) {
-            if (part.text) fbTexts.push(part.text);
-          }
-        }
-      }
-      if (fbTexts.length > 0) {
-        description = fbTexts.join('\n\n').slice(0, 5000);
-      }
-    }
-
-    return { photos, description };
-  };
-
-  const findDuplicateInExisting = (title: string, links: string[]): string | undefined => {
-    const normTitle = normalizeTextForDupMatch(title);
-    const titleDistinct = new Set(extractDistinctDupTokens(title));
-    const candXIds = new Set(links.map((u) => extractXStatusId(u)).filter((id): id is string => Boolean(id)));
-    const candIgIds = new Set(links.map((u) => extractInstagramShortcode(u)).filter((id): id is string => Boolean(id)));
-    const candYtIds = new Set(links.map((u) => extractYouTubeVideoId(u)).filter((id): id is string => Boolean(id)));
-
-    for (const ex of existingItems) {
-      if (ex.link) {
-        const exX = extractXStatusId(ex.link);
-        const exIg = extractInstagramShortcode(ex.link);
-        const exYt = extractYouTubeVideoId(ex.link);
-        if (
-          links.some((u) => u.toLowerCase() === ex.link!.toLowerCase()) ||
-          (exX && candXIds.has(exX)) ||
-          (exIg && candIgIds.has(exIg)) ||
-          (exYt && candYtIds.has(exYt))
-        ) {
-          return ex.title;
-        }
-      }
-      const normEx = normalizeTextForDupMatch(ex.title);
-      if (!normEx || !normTitle) continue;
-      if (normEx === normTitle || (normTitle.length >= 5 && (normEx.includes(normTitle) || normTitle.includes(normEx)))) {
-        return ex.title;
-      }
-      const exDistinct = extractDistinctDupTokens(ex.title);
-      const shared = exDistinct.filter((w) => titleDistinct.has(w)).length;
-      if (shared >= 2 && exDistinct.length > 0 && shared / Math.min(exDistinct.length, Math.max(1, titleDistinct.size)) >= 0.65) {
-        return ex.title;
-      }
-    }
-    return undefined;
-  };
-
-  if (section === 'projects') {
-    const rawList: any[] = Array.isArray(parsed?.projects) ? parsed.projects : [];
-    const validated: Array<Record<string, unknown>> = [];
-    const seenTitles = new Set<string>();
-
-    for (let i = 0; i < rawList.length && validated.length < 20; i++) {
-      const item = rawList[i];
-      if (!item || typeof item !== 'object') continue;
-      const title = sanitizeOptionalString(item.title, 180);
-      if (!title) continue;
-      const normKey = normalizeTextForDupMatch(title);
-      if (seenTitles.has(normKey)) continue;
-      seenTitles.add(normKey);
-
-      const category =
-        typeof item.category === 'string' && VALID_PROJECT_CATEGORIES.has(item.category.trim())
-          ? item.category.trim()
-          : 'shows';
-      const defaultArtist = safeFocus === 'all' ? 'jimmysea' : safeFocus;
-      const artist =
-        typeof item.artist === 'string' && VALID_PROJECT_ARTISTS.has(item.artist.trim().toLowerCase())
-          ? item.artist.trim().toLowerCase()
-          : defaultArtist;
-      const status =
-        typeof item.status === 'string' && VALID_PROJECT_STATUSES.has(item.status.trim().toLowerCase())
-          ? item.status.trim().toLowerCase()
-          : category === 'partner_brands' || category === 'owned_brands'
-            ? 'active'
-            : category === 'guest_appearances'
-              ? 'guest'
-              : 'upcoming';
-
-      const primaryLink = sanitizeHttpUrl(item.primaryLink) || sanitizedSourceUrls[0] || '';
-      const twitterUrl = sanitizeHttpUrl(item.twitterUrl) || undefined;
-      const instagramUrl = sanitizeHttpUrl(item.instagramUrl) || undefined;
-      const officialWebsiteUrl = sanitizeHttpUrl(item.officialWebsiteUrl) || undefined;
-
-      const watchLinks: Array<{ label: string; platform: string; url: string }> = [];
-      const seenWatch = new Set<string>();
-      if (Array.isArray(item.watchLinks)) {
-        for (const wl of item.watchLinks.slice(0, 8)) {
-          if (!wl || typeof wl !== 'object') continue;
-          const cleanUrl = sanitizeHttpUrl((wl as any).url);
-          if (!cleanUrl || seenWatch.has(cleanUrl.toLowerCase())) continue;
-          seenWatch.add(cleanUrl.toLowerCase());
-          const inferred = inferProjectWatchPlatform(cleanUrl);
-          watchLinks.push({
-            label: sanitizeOptionalString((wl as any).label, 60) || inferred.label,
-            platform: sanitizeOptionalString((wl as any).platform, 40) || inferred.platform,
-            url: cleanUrl,
-          });
-        }
-      }
-      if (primaryLink && YOUTUBE_VIDEO_URL_REGEX.test(primaryLink) && !seenWatch.has(primaryLink.toLowerCase())) {
-        watchLinks.unshift({ label: 'YouTube', platform: 'YouTube', url: primaryLink });
-      }
-
-      const candidateUrls = [primaryLink, ...watchLinks.map((w) => w.url), ...sanitizedSourceUrls].filter(Boolean);
-      const { photos, description } = await enrichWithHydratedMedia(
-        candidateUrls,
-        Array.isArray(item.posterUrls) ? item.posterUrls : [],
-        typeof item.description === 'string' ? item.description.trim().slice(0, 5000) : '',
-        rawList.length
-      );
-
-      const tags = Array.isArray(item.tags)
-        ? item.tags
-            .map((t: unknown) => (typeof t === 'string' ? t.trim().slice(0, 40) : ''))
-            .filter(Boolean)
-            .slice(0, 8)
-        : [];
-
-      const matchedExistingTitle = findDuplicateInExisting(title, candidateUrls);
-
-      validated.push({
-        id: `scan-proj-${Date.now()}-${i}`,
-        title,
-        englishTitle: sanitizeOptionalString(item.englishTitle, 160),
-        thaiTitle: sanitizeOptionalString(item.thaiTitle, 160),
-        category,
-        artist,
-        status,
-        year: sanitizeOptionalString(item.year, 80),
-        releaseDate: sanitizeOptionalDateKey(item.releaseDate),
-        role: sanitizeOptionalString(item.role, 120),
-        jimmyRole: sanitizeOptionalString(item.jimmyRole, 120),
-        seaRole: sanitizeOptionalString(item.seaRole, 120),
-        director: sanitizeOptionalString(item.director, 120),
-        episodeCount: sanitizeOptionalString(item.episodeCount, 40),
-        platform: sanitizeOptionalString(item.platform, 80),
-        description,
-        posterUrls: photos,
-        primaryLink: primaryLink || undefined,
-        watchLinks: watchLinks.length > 0 ? watchLinks : undefined,
-        twitterUrl,
-        instagramUrl,
-        officialWebsiteUrl,
-        tags,
-        sourceName: sanitizeOptionalString(item.sourceName, 120),
-        confidence: item.confidence === 'medium' ? 'medium' : 'high',
-        isPossibleDuplicate: Boolean(matchedExistingTitle),
-        ...(matchedExistingTitle ? { matchedExistingTitle } : {}),
-      });
-    }
-
-    validated.sort((a, b) => Number(Boolean(a.isPossibleDuplicate)) - Number(Boolean(b.isPossibleDuplicate)));
-    const newCount = validated.filter((p) => !p.isPossibleDuplicate).length;
-    const duplicateCount = validated.length - newCount;
-
-    return {
-      status: 200,
-      payload: {
-        section: 'projects',
-        scannedAt: new Date().toISOString(),
-        windowLabel: sectionWindowLabel,
-        scanNote:
-          modelNote ||
-          (newCount > 0
-            ? `Found ${newCount} new project${newCount === 1 ? '' : 's'} ready for your approval.`
-            : 'No new projects found beyond what is already in your Projects Hub.'),
-        newCount,
-        duplicateCount,
-        projects: validated,
-        groundingSources,
-      },
-    };
-  }
-
-  if (section === 'fanclubs') {
-    const rawList: any[] = Array.isArray(parsed?.fanClubs) ? parsed.fanClubs : [];
-    const validated: Array<Record<string, unknown>> = [];
-    const seenKeys = new Set<string>();
-
-    for (let i = 0; i < rawList.length && validated.length < 20; i++) {
-      const item = rawList[i];
-      if (!item || typeof item !== 'object') continue;
-      const entryType: 'club' | 'club_event' = item.entryType === 'club_event' ? 'club_event' : 'club';
-      const sourceLink = sanitizeHttpUrl(item.sourceLink) || sanitizedSourceUrls[0] || '';
-      const rawClub = item.club && typeof item.club === 'object' ? item.club : {};
-      const rawEv = item.clubEvent && typeof item.clubEvent === 'object' ? item.clubEvent : {};
-
-      if (entryType === 'club_event') {
-        const evTitle = sanitizeOptionalString(rawEv.title, 180);
-        if (!evTitle) continue;
-        const evDate = sanitizeOptionalDateKey(rawEv.date) || todayBkk;
-        const key = `ev::${evDate}::${normalizeTextForDupMatch(evTitle)}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-
-        const rawEnd = sanitizeOptionalDateKey(rawEv.endDate);
-        const endDate = rawEnd && rawEnd > evDate ? rawEnd : undefined;
-        const evCategory =
-          typeof rawEv.category === 'string' && VALID_FANCLUB_EVENT_CATEGORIES.has(rawEv.category.trim())
-            ? rawEv.category.trim()
-            : 'other';
-
-        const evLink = sanitizeHttpUrl(rawEv.link) || sourceLink;
-        const donationUrl = sanitizeHttpUrl(rawEv.donationUrl) || undefined;
-        const rawLoc = sanitizeOptionalString(rawEv.location, 200) || '';
-        const isOnline = isOnlineOnlyLocation(rawLoc);
-        const location = isOnline ? '' : rawLoc;
-        const locationUrl = isOnline
-          ? ''
-          : sanitizeGoogleMapsUrl(rawEv.locationUrl) || buildGoogleMapsSearchUrl(location);
-
-        const candidateUrls = [evLink, sourceLink, ...sanitizedSourceUrls].filter(Boolean);
-        const { photos, description } = await enrichWithHydratedMedia(
-          candidateUrls,
-          Array.isArray(item.posterUrls) ? item.posterUrls : [],
-          typeof rawEv.description === 'string' ? rawEv.description.trim().slice(0, 5000) : '',
-          rawList.length
-        );
-
-        // Match existing fan club by ID, handle, or name
-        let matchedClubId = sanitizeOptionalString(rawEv.matchedClubId, 120);
-        if (matchedClubId && !existingFanClubs.some((c) => c.id === matchedClubId)) {
-          matchedClubId = undefined;
-        }
-        const orgName = sanitizeOptionalString(rawEv.clubName, 120) || sanitizeOptionalString(rawClub.name, 120) || '';
-        const orgHandle = sanitizeOptionalString(rawEv.clubHandle, 80) || sanitizeOptionalString(rawClub.handle, 80) || '';
-        if (!matchedClubId && (orgName || orgHandle)) {
-          const normOrg = normalizeTextForDupMatch(orgName);
-          const cleanHandle = orgHandle.replace(/^@/, '').toLowerCase();
-          const found = existingFanClubs.find((c) => {
-            if (cleanHandle && c.handle && c.handle.replace(/^@/, '').toLowerCase() === cleanHandle) return true;
-            const normC = normalizeTextForDupMatch(c.name);
-            return Boolean(normOrg && normC && (normC === normOrg || normC.includes(normOrg) || normOrg.includes(normC)));
-          });
-          if (found) matchedClubId = found.id;
-        }
-
-        const matchedExistingTitle = findDuplicateInExisting(evTitle, candidateUrls);
-
-        const targetAmount = sanitizeNumberValue(rawEv.targetAmount, 0);
-        const currentAmount = sanitizeNumberValue(rawEv.currentAmount, 0);
-        const hasFundraisingGoal = Boolean(rawEv.hasFundraisingGoal) || targetAmount > 0;
-
-        validated.push({
-          id: `scan-fcev-${Date.now()}-${i}`,
-          entryType: 'club_event',
-          sourceName: sanitizeOptionalString(item.sourceName, 120),
-          sourceLink: evLink || undefined,
-          posterUrls: photos,
-          confidence: item.confidence === 'medium' ? 'medium' : 'high',
-          isPossibleDuplicate: Boolean(matchedExistingTitle),
-          ...(matchedExistingTitle ? { matchedExistingTitle } : {}),
-          clubEvent: {
-            clubName: orgName || 'Fan Club Project',
-            clubHandle: orgHandle || undefined,
-            matchedClubId: matchedClubId || undefined,
-            title: evTitle,
-            category: evCategory,
-            date: evDate,
-            ...(endDate ? { endDate } : {}),
-            time: sanitizeOptionalString(rawEv.time, 60),
-            location: location || undefined,
-            locationUrl: locationUrl || undefined,
-            description,
-            link: evLink || undefined,
-            donationUrl,
-            hasFundraisingGoal,
-            ...(hasFundraisingGoal
-              ? {
-                  targetAmount,
-                  currentAmount,
-                  currency: sanitizeOptionalString(rawEv.currency, 10) || 'THB',
-                }
-              : {}),
-          },
-          club: {
-            name: orgName || 'New Fan Club',
-            handle: orgHandle || undefined,
-            actor:
-              typeof rawClub.actor === 'string' && VALID_CLUB_ACTORS.has(rawClub.actor.trim())
-                ? rawClub.actor.trim()
-                : safeFocus === 'all'
-                  ? 'everyone'
-                  : safeFocus,
-            countryCode: sanitizeOptionalString(rawClub.countryCode, 12) || 'GLOBAL',
-            countryName: sanitizeOptionalString(rawClub.countryName, 60) || 'Global / International',
-            city: sanitizeOptionalString(rawClub.city, 60),
-            flagEmoji: sanitizeOptionalString(rawClub.flagEmoji, 8) || '🌐',
-            description: sanitizeOptionalString(rawClub.description, 1000) || '',
-            socials: evLink
-              ? [{ platform: inferSocialPlatformFromUrl(evLink), url: evLink }]
-              : [],
-          },
-        });
-      } else {
-        const clubName = sanitizeOptionalString(rawClub.name, 140);
-        if (!clubName) continue;
-        const key = `club::${normalizeTextForDupMatch(clubName)}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-
-        const socials: Array<{ platform: string; label?: string; url: string }> = [];
-        const seenSoc = new Set<string>();
-        if (Array.isArray(rawClub.socials)) {
-          for (const s of rawClub.socials.slice(0, 8)) {
-            if (!s || typeof s !== 'object') continue;
-            const cleanUrl = sanitizeHttpUrl((s as any).url);
-            if (!cleanUrl || seenSoc.has(cleanUrl.toLowerCase())) continue;
-            seenSoc.add(cleanUrl.toLowerCase());
-            const rawPlat = typeof (s as any).platform === 'string' ? (s as any).platform.trim().toLowerCase() : '';
-            const platform = VALID_SOCIAL_PLATFORMS.has(rawPlat) ? rawPlat : inferSocialPlatformFromUrl(cleanUrl);
-            socials.push({
-              platform,
-              label: sanitizeOptionalString((s as any).label, 40),
-              url: cleanUrl,
-            });
-          }
-        }
-        if (sourceLink && !seenSoc.has(sourceLink.toLowerCase())) {
-          socials.unshift({ platform: inferSocialPlatformFromUrl(sourceLink), url: sourceLink });
-        }
-
-        const candidateUrls = [sourceLink, ...socials.map((s) => s.url), ...sanitizedSourceUrls].filter(Boolean);
-        const { photos, description } = await enrichWithHydratedMedia(
-          candidateUrls,
-          Array.isArray(item.posterUrls) ? item.posterUrls : [],
-          typeof rawClub.description === 'string' ? rawClub.description.trim().slice(0, 4000) : '',
-          rawList.length
-        );
-
-        const matchedExistingTitle = findDuplicateInExisting(clubName, candidateUrls);
-
-        validated.push({
-          id: `scan-fc-${Date.now()}-${i}`,
-          entryType: 'club',
-          sourceName: sanitizeOptionalString(item.sourceName, 120),
-          sourceLink: sourceLink || undefined,
-          posterUrls: photos,
-          confidence: item.confidence === 'medium' ? 'medium' : 'high',
-          isPossibleDuplicate: Boolean(matchedExistingTitle),
-          ...(matchedExistingTitle ? { matchedExistingTitle } : {}),
-          club: {
-            name: clubName,
-            handle: sanitizeOptionalString(rawClub.handle, 80),
-            actor:
-              typeof rawClub.actor === 'string' && VALID_CLUB_ACTORS.has(rawClub.actor.trim())
-                ? rawClub.actor.trim()
-                : safeFocus === 'all'
-                  ? 'everyone'
-                  : safeFocus,
-            countryCode: sanitizeOptionalString(rawClub.countryCode, 12) || 'GLOBAL',
-            countryName: sanitizeOptionalString(rawClub.countryName, 60) || 'Global / International',
-            city: sanitizeOptionalString(rawClub.city, 60),
-            flagEmoji: sanitizeOptionalString(rawClub.flagEmoji, 8) || '🌐',
-            description,
-            socials,
-            hashtags: sanitizeOptionalString(rawClub.hashtags, 200),
-            tags: Array.isArray(rawClub.tags)
-              ? rawClub.tags
-                  .map((t: unknown) => (typeof t === 'string' ? t.trim().slice(0, 40) : ''))
-                  .filter(Boolean)
-                  .slice(0, 8)
-              : [],
-          },
-        });
-      }
-    }
-
-    validated.sort((a, b) => Number(Boolean(a.isPossibleDuplicate)) - Number(Boolean(b.isPossibleDuplicate)));
-    const newCount = validated.filter((f) => !f.isPossibleDuplicate).length;
-    const duplicateCount = validated.length - newCount;
-
-    return {
-      status: 200,
-      payload: {
-        section: 'fanclubs',
-        scannedAt: new Date().toISOString(),
-        windowLabel: sectionWindowLabel,
-        scanNote:
-          modelNote ||
-          (newCount > 0
-            ? `Found ${newCount} new fan club item${newCount === 1 ? '' : 's'} ready for your approval.`
-            : 'No new fan clubs or fan club events found beyond what is already in your directory.'),
-        newCount,
-        duplicateCount,
-        fanClubs: validated,
-        groundingSources,
-      },
-    };
-  }
-
-  // section === 'food_support'
-  const rawList: any[] = Array.isArray(parsed?.foodProjects) ? parsed.foodProjects : [];
-  const validated: Array<Record<string, unknown>> = [];
-  const seenKeys = new Set<string>();
-
-  for (let i = 0; i < rawList.length && validated.length < 20; i++) {
-    const item = rawList[i];
-    if (!item || typeof item !== 'object') continue;
-    const title = sanitizeOptionalString(item.title, 180);
-    if (!title) continue;
-    const key = normalizeTextForDupMatch(title);
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-
-    const actor =
-      typeof item.actor === 'string' && VALID_CLUB_ACTORS.has(item.actor.trim())
-        ? item.actor.trim()
-        : safeFocus === 'all'
-          ? 'everyone'
-          : safeFocus;
-    const supportType =
-      typeof item.supportType === 'string' && VALID_SUPPORT_TYPES.has(item.supportType.trim())
-        ? item.supportType.trim()
-        : 'food_truck';
-    const status =
-      typeof item.status === 'string' && VALID_FOOD_STATUSES.has(item.status.trim())
-        ? item.status.trim()
-        : 'open';
-
-    const announcementUrl = sanitizeHttpUrl(item.announcementUrl) || sanitizedSourceUrls[0] || '';
-    const donationUrl = sanitizeHttpUrl(item.donationUrl) || undefined;
-    const organizerContactUrl = sanitizeHttpUrl(item.organizerContactUrl) || announcementUrl || undefined;
-
-    const candidateUrls = [announcementUrl, donationUrl || '', ...sanitizedSourceUrls].filter(Boolean);
-    const { photos, description } = await enrichWithHydratedMedia(
-      candidateUrls,
-      Array.isArray(item.proofPhotos) ? item.proofPhotos : [],
-      typeof item.description === 'string' ? item.description.trim().slice(0, 5000) : '',
-      rawList.length
-    );
-
-    const matchedExistingTitle = findDuplicateInExisting(title, candidateUrls);
-
-    validated.push({
-      id: `scan-food-${Date.now()}-${i}`,
-      title,
-      actor,
-      supportType,
-      customSupportType: supportType === 'other' ? sanitizeOptionalString(item.customSupportType, 60) : undefined,
-      status,
-      eventName: sanitizeOptionalString(item.eventName, 140),
-      eventDate: sanitizeOptionalDateKey(item.eventDate),
-      deadline: sanitizeOptionalDateKey(item.deadline),
-      location: sanitizeOptionalString(item.location, 160),
-      countryCode: sanitizeOptionalString(item.countryCode, 12) || 'TH',
-      countryName: sanitizeOptionalString(item.countryName, 60) || 'Thailand',
-      flagEmoji: sanitizeOptionalString(item.flagEmoji, 8) || '🇹🇭',
-      organizerName: sanitizeOptionalString(item.organizerName, 120) || 'Fan Support Team',
-      organizerContactUrl,
-      description,
-      targetAmount: sanitizeNumberValue(item.targetAmount, 0),
-      currentAmount: sanitizeNumberValue(item.currentAmount, 0),
-      currency: sanitizeOptionalString(item.currency, 10) || 'THB',
-      donationUrl,
-      announcementUrl: announcementUrl || undefined,
-      proofPhotos: photos,
-      deliveryNotes: sanitizeOptionalString(item.deliveryNotes, 2000),
-      hashtags: sanitizeOptionalString(item.hashtags, 200),
-      tags: Array.isArray(item.tags)
-        ? item.tags
-            .map((t: unknown) => (typeof t === 'string' ? t.trim().slice(0, 40) : ''))
-            .filter(Boolean)
-            .slice(0, 8)
-        : [],
-      sourceName: sanitizeOptionalString(item.sourceName, 120),
-      confidence: item.confidence === 'medium' ? 'medium' : 'high',
-      isPossibleDuplicate: Boolean(matchedExistingTitle),
-      ...(matchedExistingTitle ? { matchedExistingTitle } : {}),
-    });
-  }
-
-  validated.sort((a, b) => Number(Boolean(a.isPossibleDuplicate)) - Number(Boolean(b.isPossibleDuplicate)));
-  const newCount = validated.filter((p) => !p.isPossibleDuplicate).length;
-  const duplicateCount = validated.length - newCount;
-
-  return {
-    status: 200,
-    payload: {
-      section: 'food_support',
-      scannedAt: new Date().toISOString(),
-      windowLabel: sectionWindowLabel,
-      scanNote:
-        modelNote ||
-        (newCount > 0
-          ? `Found ${newCount} new food support project${newCount === 1 ? '' : 's'} ready for your approval.`
-          : 'No new food support projects found beyond what is already listed.'),
-      newCount,
-      duplicateCount,
-      foodProjects: validated,
-      groundingSources,
-    },
-  };
-}
-
-// Runtime-agnostic Owner-Only Schedule & Hub Scanner handler (works in Node Express and Cloudflare Workers)
+// Runtime-agnostic Owner-Only Direct Link Extractor (100% Free, Zero Gemini API calls — works in Node Express & Cloudflare Workers)
 export async function runOwnerScheduleScan(
   body: Record<string, any>,
   options: {
     apiKey?: string;
     firebaseConfig: FirebaseAppletConfig;
-    clientIp: string;
+    clientIp?: string;
     missingKeyHint?: string;
   }
 ): Promise<ApiHandlerResult> {
@@ -1926,15 +2478,11 @@ export async function runOwnerScheduleScan(
       ownerEmail,
       ownerPassword,
       targetSection = 'schedules',
-      focusMember = 'all',
-      windowMode = 'upcoming_60',
-      targetMonth = '',
-      customTopic = '',
-      projectCategoryFocus = 'all',
-      sourceUrls = [],
       existingEvents = [],
       existingItems = [],
       existingFanClubs = [],
+      sourceUrls = [],
+      combineIntoSingle = false,
     } = body || {};
 
     const safeTargetSection: ScannerTargetSection =
@@ -1942,13 +2490,14 @@ export async function runOwnerScheduleScan(
         ? targetSection
         : 'schedules';
 
-    // 1. Server-side Owner verification (rejects Admins and Visitors)
-    const authCheck = await verifyOwnerAccountServerSide(ownerEmail, ownerPassword, options.firebaseConfig);
+    // 1. Verify Hub Owner server-side against Firestore admin_accounts
+    const authCheck = await verifyOwnerAccountServerSide(
+      ownerEmail,
+      ownerPassword,
+      options.firebaseConfig
+    );
     if (!authCheck.ok) {
-      return {
-        status: 403,
-        payload: { error: authCheck.reason || 'Owner authorization required.' },
-      };
+      return { status: 403, payload: { error: authCheck.reason || 'Forbidden' } };
     }
 
     // 2. Per-IP rate limit
@@ -1957,859 +2506,182 @@ export async function runOwnerScheduleScan(
       return {
         status: 429,
         payload: {
-          error: `Too many schedule scans in a short time. Please wait ${rate.retryAfterSec}s before scanning again.`,
+          error: `Please wait ${rate.retryAfterSec}s before running another link extraction.`,
         },
       };
     }
 
-    // 3. Validate request parameters
-    const safeFocus: 'all' | 'jimmy' | 'sea' | 'avocean' =
-      focusMember === 'jimmy' || focusMember === 'sea' || focusMember === 'avocean'
-        ? focusMember
-        : 'all';
-
-    const safeWindowMode: 'upcoming_60' | 'selected_month' =
-      windowMode === 'selected_month' ? 'selected_month' : 'upcoming_60';
-
-    const safeTopic =
-      typeof customTopic === 'string'
-        ? customTopic.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120)
-        : '';
-
+    // 3. Validate & sanitize pasted URLs (required — Auto-Scan Web is removed)
     const sanitizedSourceUrls: string[] = [];
     if (Array.isArray(sourceUrls)) {
-      for (const rawUrl of sourceUrls.slice(0, 8)) {
-        const clean = sanitizePublicWebUrl(rawUrl);
-        if (clean && !sanitizedSourceUrls.includes(clean)) {
+      for (const rawU of sourceUrls) {
+        const clean = sanitizePublicWebUrl(rawU);
+        if (clean && !sanitizedSourceUrls.includes(clean) && sanitizedSourceUrls.length < 8) {
           sanitizedSourceUrls.push(clean);
         }
       }
     }
 
-    const todayBkk = getBangkokTodayKey();
-    let windowStart = todayBkk;
-    let windowEnd = addDaysToDateKey(todayBkk, 60);
-    let windowLabel = `Upcoming 60 Days (${windowStart} to ${windowEnd})`;
-
-    if (safeWindowMode === 'selected_month' && typeof targetMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(targetMonth)) {
-      const [yStr, mStr] = targetMonth.split('-');
-      const y = Number(yStr);
-      const m = Number(mStr);
-      const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
-      windowStart = `${yStr}-${mStr}-01`;
-      windowEnd = `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}`;
-      windowLabel = `Month ${targetMonth} (${windowStart} to ${windowEnd})`;
-    }
-
-    const sanitizedExisting: Array<{ title: string; date: string; link?: string }> = [];
-    if (Array.isArray(existingEvents)) {
-      for (const item of existingEvents.slice(0, 160)) {
-        if (item && typeof item === 'object') {
-          const t = typeof (item as any).title === 'string' ? (item as any).title.trim().slice(0, 160) : '';
-          const d = typeof (item as any).date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test((item as any).date)
-            ? (item as any).date
-            : '';
-          const l = sanitizeHttpUrl((item as any).link) || undefined;
-          if (t && d) {
-            sanitizedExisting.push({ title: t, date: d, link: l });
-          }
-        }
-      }
-    }
-
-    // 4. Hydrate pasted X/Twitter, Instagram, and YouTube links up front
-    const hydratedInputThreads: HydratedSocialThread[] = [];
-    const hydratedSourceUrlSet = new Set<string>();
-    for (const url of sanitizedSourceUrls) {
-      if (X_STATUS_URL_REGEX.test(url)) {
-        const hydrated = await hydrateXStatusThread(url);
-        if (hydrated) {
-          hydratedInputThreads.push(hydrated);
-          hydratedSourceUrlSet.add(url);
-        }
-      } else if (INSTAGRAM_POST_URL_REGEX.test(url)) {
-        const hydrated = await hydrateInstagramPost(url);
-        if (hydrated) {
-          hydratedInputThreads.push(hydrated);
-          hydratedSourceUrlSet.add(url);
-        }
-      } else if (YOUTUBE_VIDEO_URL_REGEX.test(url)) {
-        const hydrated = await hydrateYouTubeVideo(url);
-        if (hydrated) {
-          hydratedInputThreads.push(hydrated);
-          hydratedSourceUrlSet.add(url);
-        }
-      }
-    }
-
-    // 5. Verify Gemini API key
-    const apiKey = options.apiKey;
-    if (!apiKey) {
+    if (sanitizedSourceUrls.length === 0) {
       return {
-        status: 503,
+        status: 400,
+        payload: {
+          error: 'Paste at least one valid X/Twitter, Instagram, YouTube, Facebook, or web URL to extract.',
+        },
+      };
+    }
+
+    const todayBkk = getBangkokTodayKey();
+
+    // 4. Hydrate every pasted link directly (100% free, zero AI calls)
+    const hydratedRaw: HydratedSocialThread[] = [];
+    const failedUrls: string[] = [];
+
+    await Promise.all(
+      sanitizedSourceUrls.map(async (u) => {
+        let th: HydratedSocialThread | null = null;
+        if (extractXStatusId(u)) {
+          th = await hydrateXStatusThread(u);
+        } else if (extractXProfileHandle(u)) {
+          th = await hydrateXProfile(u);
+        } else if (extractInstagramShortcode(u)) {
+          th = await hydrateInstagramPost(u);
+        } else if (extractYouTubeVideoId(u)) {
+          th = await hydrateYouTubeVideo(u);
+        } else {
+          th = await hydrateGenericWebPage(u);
+        }
+
+        if (th) {
+          hydratedRaw.push(th);
+        } else {
+          failedUrls.push(u);
+        }
+      })
+    );
+
+    if (hydratedRaw.length === 0) {
+      return {
+        status: 422,
         payload: {
           error:
-            options.missingKeyHint ||
-            'GEMINI_API_KEY is not configured on the server.',
+            'Could not read public content from the pasted link(s). Make sure the post is public (X/Twitter, Instagram, YouTube, or an open webpage) and try again.',
         },
       };
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
+    const hydratedThreads = mergeRelatedThreads(hydratedRaw, Boolean(combineIntoSingle));
+
+    const safeExistingEvents: Array<{ title: string; date: string; link?: string }> = Array.isArray(existingEvents)
+      ? existingEvents
+          .filter((ev: any) => ev && typeof ev.title === 'string' && typeof ev.date === 'string')
+          .slice(0, 160)
+          .map((ev: any) => ({
+            title: ev.title.trim().slice(0, 180),
+            date: ev.date.trim().slice(0, 10),
+            ...(typeof ev.link === 'string' && ev.link.trim() ? { link: ev.link.trim() } : {}),
+          }))
+      : [];
+
+    const safeExistingItems: Array<{ id?: string; title: string; subtitle?: string; link?: string }> = Array.isArray(existingItems)
+      ? existingItems
+          .filter((it: any) => it && typeof it.title === 'string')
+          .slice(0, 160)
+          .map((it: any) => ({
+            ...(typeof it.id === 'string' ? { id: it.id } : {}),
+            title: it.title.trim().slice(0, 180),
+            ...(typeof it.subtitle === 'string' ? { subtitle: it.subtitle.trim().slice(0, 120) } : {}),
+            ...(typeof it.link === 'string' && it.link.trim() ? { link: it.link.trim() } : {}),
+          }))
+      : [];
+
+    const safeExistingFanClubs: Array<{ id: string; name: string; handle?: string }> = Array.isArray(existingFanClubs)
+      ? existingFanClubs
+          .filter((c: any) => c && typeof c.id === 'string' && typeof c.name === 'string')
+          .slice(0, 120)
+          .map((c: any) => ({
+            id: c.id.trim().slice(0, 80),
+            name: c.name.trim().slice(0, 120),
+            ...(typeof c.handle === 'string' && c.handle.trim() ? { handle: c.handle.trim().slice(0, 80) } : {}),
+          }))
+      : [];
+
+    const failedNote =
+      failedUrls.length > 0
+        ? ` (${failedUrls.length} link${failedUrls.length === 1 ? '' : 's'} could not be fetched publicly.)`
+        : '';
+
+    const scannedAt = new Date().toISOString();
+
+    if (safeTargetSection === 'projects') {
+      const projects = hydratedThreads.map((th, idx) =>
+        buildProjectCandidateFromThread(th, idx, todayBkk, safeExistingItems)
+      );
+      return {
+        status: 200,
+        payload: {
+          targetSection: 'projects',
+          projects,
+          scanNote: `Extracted ${projects.length} project${projects.length === 1 ? '' : 's'} directly from your pasted link${sanitizedSourceUrls.length === 1 ? '' : 's'} (free direct fetch).${failedNote}`,
+          windowLabel: 'Direct Link Extraction • Projects',
+          scannedAt,
         },
-      },
-    });
-
-    // Route Projects, Fan Clubs, and Food Support to dedicated hub scanner
-    if (safeTargetSection !== 'schedules') {
-      const sanitizedExistingItems: Array<{ id?: string; title: string; subtitle?: string; link?: string }> = [];
-      if (Array.isArray(existingItems)) {
-        for (const item of existingItems.slice(0, 160)) {
-          if (item && typeof item === 'object') {
-            const t = sanitizeOptionalString((item as any).title, 180);
-            if (t) {
-              sanitizedExistingItems.push({
-                id: sanitizeOptionalString((item as any).id, 120),
-                title: t,
-                subtitle: sanitizeOptionalString((item as any).subtitle, 100),
-                link: sanitizeHttpUrl((item as any).link) || undefined,
-              });
-            }
-          }
-        }
-      }
-
-      const sanitizedExistingFanClubs: Array<{ id: string; name: string; handle?: string }> = [];
-      if (Array.isArray(existingFanClubs)) {
-        for (const club of existingFanClubs.slice(0, 120)) {
-          if (club && typeof club === 'object') {
-            const id = sanitizeOptionalString((club as any).id, 120);
-            const name = sanitizeOptionalString((club as any).name, 140);
-            if (id && name) {
-              sanitizedExistingFanClubs.push({
-                id,
-                name,
-                handle: sanitizeOptionalString((club as any).handle, 80),
-              });
-            }
-          }
-        }
-      }
-
-      return await runNonScheduleHubScan({
-        ai,
-        section: safeTargetSection,
-        safeFocus,
-        safeTopic,
-        projectCategoryFocus: typeof projectCategoryFocus === 'string' ? projectCategoryFocus : 'all',
-        todayBkk,
-        sanitizedSourceUrls,
-        hydratedInputThreads,
-        hydratedSourceUrlSet,
-        existingItems: sanitizedExistingItems,
-        existingFanClubs: sanitizedExistingFanClubs,
-      });
-    }
-
-    const targetArtistsText =
-      safeFocus === 'jimmy'
-        ? 'Jimmy Jitaraphol Potiwihok (จิมมี่ จิตรพล, @jimmyyjp_, GMMTV)'
-        : safeFocus === 'sea'
-          ? 'Sea Tawinan Anukoolprasert (ซี ทวินันท์, @sea_tawinan, GMMTV)'
-          : safeFocus === 'avocean'
-            ? 'Avocean (อะโวเชี่ยน, @avocean_GMMTV, JimmySea official GMMTV mascot / character & official brand collabs, livestreams, pop-ups, fanmeetings)'
-            : 'Jimmy Jitaraphol Potiwihok (จิมมี่ จิตรพล, @jimmyyjp_), Sea Tawinan Anukoolprasert (ซี ทวินันท์, @sea_tawinan), JimmySea (จิมมี่ซี), and Avocean (อะโวเชี่ยน, @avocean_GMMTV, JimmySea official GMMTV mascot)';
-
-    const existingListText =
-      sanitizedExisting.length > 0
-        ? sanitizedExisting
-            .slice(0, 120)
-            .map((e) => `- ${e.date}: ${e.title}`)
-            .join('\n')
-        : '(none provided)';
-
-    const jsonSchemaInstructions = `Return ONLY a valid JSON object matching this exact structure (no markdown commentary outside the JSON):
-{
-  "scanNote": "1-2 short sentences summarizing what public announcements, threads, or multi-photo posts were found.",
-  "events": [
-    {
-      "title": "Official Event Title in its original source language (do NOT translate)",
-      "date": "YYYY-MM-DD",
-      "endDate": "YYYY-MM-DD if multi-day event, otherwise empty string",
-      "isAllDay": false,
-      "time": "6:00 PM",
-      "endTime": "",
-      "timezone": "BKK",
-      "location": "Physical venue & city in original language (leave empty string \"\" if online-only livestream!)",
-      "locationUrl": "https://www.google.com/maps/... or https://maps.app.goo.gl/... for physical venues (empty string if online-only)",
-      "isOnlineOnly": false,
-      "watchPlatforms": [
-        {
-          "name": "Channel or brand account name (e.g. lavojoy thailand, GMMTV)",
-          "platform": "TikTok Live | Facebook Live | YouTube | Instagram Live | Shopee Live | Lazada Live | X / Twitter",
-          "url": "https://www.tiktok.com/@... or official social/channel page URL found via search"
-        }
-      ],
-      "members": ["jimmy", "sea"],
-      "category": "Event",
-      "description": "Full original-language announcement combining main post AND all continuing thread replies / carousel details verbatim (DO NOT translate to English).",
-      "hashtags": "#JimmySea #AVOCEAN",
-      "link": "https://...",
-      "threadLinks": ["https://..."],
-      "threadUpdates": ["Continuation summary in the post's original language"],
-      "posterUrls": ["https://..."],
-      "sourceName": "X (@GMMTV) / Instagram / Facebook / Brand",
-      "confidence": "high",
-      "registration": {
-        "startDate": "",
-        "startTime": "",
-        "endDate": "",
-        "endTime": "",
-        "url": "",
-        "notes": ""
-      },
-      "purchasing": {
-        "startDate": "",
-        "startTime": "",
-        "endDate": "",
-        "endTime": "",
-        "url": "",
-        "notes": ""
-      },
-      "winnerAnnouncement": {
-        "date": "",
-        "time": "",
-        "url": "",
-        "notes": ""
-      }
-    }
-  ]
-}`;
-
-    const rawResponses: any[] = [];
-
-    if (sanitizedSourceUrls.length > 0) {
-      const sourceUrlsSection = `\nSPECIFIC POST / THREAD URLS PROVIDED BY THE OWNER:\n${sanitizedSourceUrls.map((u, idx) => `${idx + 1}. ${u}`).join('\n')}\n`;
-      const hydratedContextSection =
-        hydratedInputThreads.length > 0
-          ? `\nEXTRACTED FULL POST / THREAD & PHOTO DATA FROM PROVIDED SOCIAL LINKS:\n${hydratedInputThreads
-              .map(
-                (th, idx) =>
-                  `--- Post/Thread #${idx + 1} (Platform: ${th.platform.toUpperCase()}, Author: @${th.authorHandle}, URL: ${th.sourceUrl}) ---\n${th.combinedText}\n${
-                    th.resolvedLinks && th.resolvedLinks.length > 0
-                      ? `Resolved Short Links inside Post:\n${th.resolvedLinks.map((rl) => `- ${rl.shortUrl} -> ${rl.resolvedUrl}`).join('\n')}\n`
-                      : ''
-                  }Attached Photos (${th.allPhotos.length}):\n${th.allPhotos.map((p) => `- ${p}`).join('\n') || '(none)'}`
-              )
-              .join('\n\n')}\n`
-          : '';
-
-      const directPrompt = `You are a factual schedule extractor for the official fan calendar of Thai GMMTV actors Jimmy Jitaraphol, Sea Tawinan, JimmySea, and their official mascot Avocean.
-
-Today's date in Bangkok (ICT, UTC+7) is ${todayBkk}.
-Extract EVERY real schedule event announced in the specific post/thread URLs provided below (even if an event's date is in 2027 or outside the next 60 days).
-${safeTopic ? `Extra focus / notes: "${safeTopic}"` : ''}${sourceUrlsSection}${hydratedContextSection}
-
-CRITICAL EXTRACTION RULES:
-1. MULTIPLE POSTS vs SINGLE THREAD:
-   - If the provided links are about DIFFERENT events (for example, one post for a Hong Kong Fan Meeting and another post for a TikTok Live), return ONE separate event object for EACH distinct event!
-   - If multiple links or replies continue the SAME event (a thread or carousel), MERGE all continuation details and photos into ONE complete event object.
-2. PRESERVE EXACT SOURCE LINK & ALL PHOTOS:
-   - Put the exact post URL from above into "link" (and all thread URLs into "threadLinks").
-   - Put EVERY attached photo URL from the post/thread into "posterUrls" verbatim (do NOT drop photos or invent fake URLs).
-3. PRESERVE ORIGINAL LANGUAGE, SPACING & EMOJIS VERBATIM (CRITICAL — DO NOT TRANSLATE OR REFORMAT):
-   - Keep the post's EXACT original language (e.g., Thai, Chinese, Japanese, Korean, Spanish, English, or mixed Thai+English) for "title", "description", "location", "registration.notes", "purchasing.notes", "winnerAnnouncement.notes", and "threadUpdates".
-   - NEVER translate, summarize, paraphrase, or reformat the post into English — the calendar already has its own built-in translator!
-   - Copy the original post/thread text into "description" preserving EVERY emoji, line break, blank line, dot spacer line (e.g. "."), exact spacing, bullet/numbered list, and URL verbatim as originally posted.
-   - Extract Registration period (e.g., Google Form submission window or giveaway entry window), Purchasing / Ticket Public Sale / Top Spender period, and Winner Announcement date into "registration", "purchasing", and "winnerAnnouncement" (keeping notes in the original language).
-4. DATES, END DATES & TIMEZONES:
-   - Convert Thai Buddhist Era years accurately (e.g. 2569 / 69 = 2026; 2570 / 70 = 2027) to YYYY-MM-DD.
-   - ALWAYS include "endDate" (YYYY-MM-DD) whenever an event spans multiple days (e.g. 2-day concerts/fanmeetings, multi-day pop-up stores, exhibitions, or campaigns like "15-17 Dec 2026"). Leave "endDate": "" only for single-day events.
-   - ALWAYS include "endDate" (and "endTime" if stated) inside "registration" and "purchasing" whenever a closing date/deadline is mentioned! For Fan Meetings ("category": "Fan Meeting"), the ticket purchasing deadline ("purchasing.endDate") is ALWAYS the event date itself ("endDate" if multi-day, otherwise "date").
-   - Use the event's accurate local timezone code (e.g. "BKK" for Thailand, "HKT" for Hong Kong, "JST" for Japan, "KST" for Korea, "SGT" for Singapore, "CET" for Europe).
-   - Format times like "5:00 PM" or "8:00 PM".
-5. PHYSICAL VENUE (GOOGLE MAPS) vs ONLINE LIVESTREAM / ONLINE CAMPAIGN (SOCIAL PAGE):
-   - If the event is at a PHYSICAL venue (mall, arena, hall, pop-up store, stadium, theater), put the venue in "location", search for its verified Google Maps link for "locationUrl", and set "isOnlineOnly": false.
-   - If the event is an ONLINE-ONLY livestream or online-only social giveaway/campaign (TikTok Live, Facebook Live, YouTube Live, Instagram Live, Shopee Live, Lazada Live, X-only event/space, etc.), leave "location": "" and "locationUrl": "", set "isOnlineOnly": true, AND use any Resolved Short Link above or Google Search to find the official social media / channel page URL (for example, https://www.tiktok.com/@minorplus_, https://www.tiktok.com/@lavojoyth, or https://x.com/chasinrabbitsth) and put it in "watchPlatforms"!
-   - If a physical venue event is ALSO streamed online, include BOTH "location"/"locationUrl" AND "watchPlatforms".
-6. Set "members" to a non-empty subset of: "jimmy", "sea", "avocean" (e.g. if only Sea appears, set ["sea"]; if only Avocean appears with Jummo, set ["avocean"]; if JimmySea & Avocean, set ["jimmy", "sea", "avocean"]).
-7. Set "category" to ONLY one of: "Event", "Fan Meeting", "Live", "Series", "Concert", "Brand Event", "TV Show", "Release".
-
-${jsonSchemaInstructions}`;
-
-      const allSourceUrlsHydrated =
-        sanitizedSourceUrls.length > 0 && sanitizedSourceUrls.every((u) => hydratedSourceUrlSet.has(u));
-
-      if (allSourceUrlsHydrated) {
-        const resp = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: directPrompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
-        rawResponses.push(resp);
-      } else {
-        try {
-          const resp = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: directPrompt,
-            config: {
-              tools: [{ googleSearch: {} }, { urlContext: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          });
-          rawResponses.push(resp);
-        } catch {
-          const resp = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: directPrompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          });
-          rawResponses.push(resp);
-        }
-      }
-    } else {
-      const sharedRules = `CRITICAL RULES:
-1. STRICTLY EXCLUDE ALREADY-SCHEDULED EVENTS: Do NOT return any event that is already listed in "Already on calendar" below! Search specifically for NEWLY ANNOUNCED events that are NOT yet on that list.
-2. PRESERVE ORIGINAL LANGUAGE (DO NOT TRANSLATE): If a post or announcement is in Thai, Chinese, Japanese, Korean, Spanish, or any other language (or mixed), KEEP "title", "description", "location", and notes in the ORIGINAL language of that post — NEVER translate it into English!
-3. MERGE THREADS & CAPTURE ALL PHOTOS: If an announcement has continuing thread replies, carousel slides, or multiple photos for the same event, merge them into ONE event and include all verified direct https:// image URLs in "posterUrls" and post URLs in "threadLinks".
-4. EXTRACT SUB-PERIODS & END DATES: ALWAYS include "endDate" (YYYY-MM-DD) for multi-day events (pop-ups, festivals, 2-day shows), and include start/end dates for Registration, Ticket Sale / Purchasing / Top Spender, and Winner Announcement if announced (keeping notes in the original language). For Fan Meetings ("category": "Fan Meeting"), ALWAYS set "purchasing.endDate" to the event date itself ("endDate" if multi-day, otherwise "date").
-5. VENUE MAPS vs LIVE SOCIAL PAGE: For a physical venue, provide "location" and its Google Maps URL in "locationUrl" ("isOnlineOnly": false). For an online-only livestream (TikTok Live, Facebook Live, YouTube Live, Instagram Live, Shopee/Lazada Live, etc.), leave "location": "" and "locationUrl": "", set "isOnlineOnly": true, and search for the official host/brand social media page URL (e.g. https://www.tiktok.com/@...) to put in "watchPlatforms". If an in-person event is also streamed live, include both!
-6. STRICT FACTUALITY: ONLY include REAL, verifiable events found in your web search results. NEVER invent or guess dates or URLs. If no NEW events beyond the already-listed ones are found, return "events": [].
-7. Convert Thai Buddhist Era years accurately (2569 / 69 = 2026; 2570 / 70 = 2027) to YYYY-MM-DD.
-8. Use the accurate timezone code ("BKK" for Thailand, "HKT" for Hong Kong, etc.) and format times like "6:00 PM".
-9. Set "members" to a non-empty subset of: "jimmy", "sea", "avocean".
-10. Set "category" to ONLY one of: "Event", "Fan Meeting", "Live", "Series", "Concert", "Brand Event", "TV Show", "Release".
-
-Already on calendar (DO NOT REPEAT THESE):
-${existingListText}
-
-${jsonSchemaInstructions}`;
-
-      const thaiMonthHints = buildThaiWindowMonthHints(windowStart, windowEnd);
-
-      const pass1Prompt = `You are a factual schedule researcher for Thai GMMTV actors Jimmy Jitaraphol, Sea Tawinan, JimmySea, and their mascot Avocean.
-Today in Bangkok (UTC+7) is ${todayBkk}.
-Search the web specifically for NEWLY ANNOUNCED fan meetings, concerts, international tours, ticket public sales, GMMTV events, TV shows, countdowns, and official appearances in ${windowStart} through ${windowEnd} (plus newly announced upcoming tours/fanmeetings) for:
-${targetArtistsText}
-${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
-
-Try fresh search queries covering official GMMTV announcements, ticket sites (KKTIX, ThaiTicketMajor, Damai, Trip.com), event organizers (Wanxing, StarArena), mall countdowns, and recent news/social announcements for JimmySea & Avocean.
-
-${sharedRules}`;
-
-      const pass2Prompt = `You are a Thai entertainment & brand-event schedule researcher for Jimmy Jitaraphol (จิมมี่ จิตรพล), Sea Tawinan (ซี ทวินันท์), JimmySea (จิมมี่ซี), and Avocean (อะโวเชี่ยน / หลานเชี่ยน / @avocean_GMMTV).
-Today in Bangkok (UTC+7) is ${todayBkk}.
-Search the web in BOTH Thai and English specifically for NEWLY ANNOUNCED brand events, TikTok Live / Shopee Live / Lazada Live / Facebook Live / Exclusive Live sessions, mall appearances, pop-ups, giveaway/Exclusive Seats campaigns (กติกา / ลุ้นสิทธิ์), and top spender campaigns in ${windowStart} through ${windowEnd} for:
-${targetArtistsText}
-${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
-
-Search using Thai & English schedule keywords combining Thai Buddhist Era month dates (${thaiMonthHints}) with terms like "ตารางงาน จิมมี่ซี", "จิมมี่ ซี กิจกรรม", "จิมมี่ซี ไลฟ์", "Jimmyyjp_ Sea_tawinan brand live", "กติกา Exclusive Live", and official Thai brand campaign/T&C pages (e.g., GrabFood, Lavojoy, MinorPlus, Mediheal, CeraVe, L'Oreal, mall press releases), X, Facebook, Instagram, and Thai news sites.
-
-${sharedRules}`;
-
-      const pass3AvoceanPrompt = `You are a specialist Thai & English schedule researcher focused specifically on **AVOCEAN** (อะโวเชี่ยน / หลานเชี่ยน / @avocean_GMMTV — JimmySea's official GMMTV Fandom Character mascot) and GMMTV mascot-squad brand campaigns!
-Today in Bangkok (UTC+7) is ${todayBkk}.
-CRITICAL CONTEXT: Avocean frequently appears in solo brand lives AND in **GMMTV Mascot Squad group campaigns** (especially **"HappyFamily"** / **"แก๊งมาสคอต"** alongside TOMAFOX, JUMMO, LUNAR, PERMPOON, POLCASAN, BABII, etc.) EVEN WHEN Jimmy and Sea are NOT mentioned by name in the campaign title or T&C page!
-Search the web in BOTH Thai and English for NEWLY ANNOUNCED Avocean & HappyFamily mascot events, Exclusive Lives, brand giveaway/registration campaigns (กติกา / ลุ้นสิทธิ์ Exclusive Seats), mall pop-ups, and countdown shows in ${windowStart} through ${windowEnd}.
-${safeTopic ? `Extra search focus: "${safeTopic}"` : ''}
-
-Run fresh Thai & English search queries using Thai Buddhist Era dates (${thaiMonthHints}) such as:
-- "HappyFamily" มาสคอต OR Exclusive OR กติกา ${thaiMonthHints}
-- "AVOCEAN" OR "อะโวเชี่ยน" OR "หลานเชี่ยน" (ไลฟ์ OR กิจกรรม OR กติกา OR Exclusive OR Pop-up OR Countdown) ${thaiMonthHints}
-- "TOMAFOX" "JUMMO" "AVOCEAN" OR "แก๊งมาสคอต" GMMTV ${thaiMonthHints}
-Check official Thai brand campaign & T&C pages (like grab.com, themalllifestore.com, siamparagon, iconsiam, brand blogs/press releases) as well as X, Facebook, Instagram, and Thai news — because brand campaign T&C pages are often indexed on Google before X posts!
-ONLY include a mascot-squad / HappyFamily event if AVOCEAN is actually part of that lineup, and set "members": ["avocean"] (unless Jimmy and/or Sea also appear).
-
-${sharedRules}`;
-
-      const searchTasks = [
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: pass1Prompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          },
-        }),
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: pass2Prompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          },
-        }),
-      ];
-
-      if (safeFocus === 'all' || safeFocus === 'avocean') {
-        searchTasks.push(
-          ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: pass3AvoceanPrompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-            },
-          })
-        );
-      }
-
-      const settled = await Promise.allSettled(searchTasks);
-
-      for (const s of settled) {
-        if (s.status === 'fulfilled' && s.value) {
-          rawResponses.push(s.value);
-        }
-      }
-      if (rawResponses.length === 0) {
-        const firstRejection = settled.find((s) => s.status === 'rejected') as PromiseRejectedResult | undefined;
-        throw firstRejection?.reason || new Error('Schedule search failed on all passes.');
-      }
-    }
-
-    const rawEvents: any[] = [];
-    const scanNotes: string[] = [];
-    const groundingSources: Array<{ title: string; uri: string }> = [];
-    const seenUris = new Set<string>();
-
-    for (const u of sanitizedSourceUrls) {
-      seenUris.add(u);
-      groundingSources.push({ title: u, uri: u });
-    }
-
-    for (const resp of rawResponses) {
-      const rawText = resp?.text?.trim() || '';
-      const parsed = extractJsonObject(rawText);
-      if (typeof parsed?.scanNote === 'string' && parsed.scanNote.trim()) {
-        scanNotes.push(parsed.scanNote.trim().slice(0, 260));
-      }
-      if (Array.isArray(parsed?.events)) {
-        rawEvents.push(...parsed.events);
-      }
-
-      const rawChunks = (resp as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-      if (Array.isArray(rawChunks)) {
-        for (const chunk of rawChunks) {
-          const uri = sanitizeHttpUrl(chunk?.web?.uri);
-          if (!uri || seenUris.has(uri)) continue;
-          seenUris.add(uri);
-          const title =
-            typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
-              ? chunk.web.title.trim().slice(0, 140)
-              : uri;
-          groundingSources.push({ title, uri });
-          if (groundingSources.length >= 16) break;
-        }
-      }
-    }
-
-    const normalizeForMatch = (str: string) =>
-      str
-        .toLowerCase()
-        .replace(/[^a-z0-9\u0E00-\u0E7F]+/g, ' ')
-        .trim();
-
-    const extractDistinctiveTokens = (str: string): string[] =>
-      normalizeForMatch(str)
-        .split(' ')
-        .filter((w) => w.length >= 3 && !GENERIC_DUP_STOPWORDS.has(w));
-
-    const validatedEvents: Array<Record<string, unknown>> = [];
-    const seenResultKeys = new Set<string>();
-
-    const xHydrationByStatusId = new Map<string, HydratedSocialThread | null>();
-    const igHydrationByShortcode = new Map<string, HydratedSocialThread | null>();
-    for (const th of hydratedInputThreads) {
-      if (th.platform === 'x') {
-        for (const part of th.parts) {
-          const sid = extractXStatusId(part.url);
-          if (sid) xHydrationByStatusId.set(sid, th);
-        }
-        const rootSid = extractXStatusId(th.sourceUrl);
-        if (rootSid) xHydrationByStatusId.set(rootSid, th);
-      } else if (th.platform === 'instagram') {
-        const sc = extractInstagramShortcode(th.sourceUrl);
-        if (sc) igHydrationByShortcode.set(sc, th);
-      }
-    }
-
-    for (let i = 0; i < rawEvents.length && validatedEvents.length < 30; i++) {
-      const ev = rawEvents[i];
-      if (!ev || typeof ev !== 'object') continue;
-
-      const title = typeof ev.title === 'string' ? ev.title.trim().slice(0, 160) : '';
-      const date = typeof ev.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ev.date.trim()) ? ev.date.trim() : '';
-      if (!title || !date) continue;
-
-      const normTitle = normalizeForMatch(title);
-      const dedupeKey = `${date}::${normTitle}`;
-      if (seenResultKeys.has(dedupeKey)) continue;
-      const candidateDistinct = new Set(extractDistinctiveTokens(title));
-      const alreadyInResults = validatedEvents.some((prevEv) => {
-        if (daysBetweenDateKeys(String(prevEv.date), date) > 1) return false;
-        const prevNorm = normalizeForMatch(String(prevEv.title));
-        if (prevNorm === normTitle || prevNorm.includes(normTitle) || normTitle.includes(prevNorm)) return true;
-        const prevDistinct = extractDistinctiveTokens(String(prevEv.title));
-        const shared = prevDistinct.filter((w) => candidateDistinct.has(w)).length;
-        return shared >= 2 || (String(prevEv.date) === date && shared >= 1 && prevDistinct.length <= 2);
-      });
-      if (alreadyInResults) continue;
-      seenResultKeys.add(dedupeKey);
-
-      const rawEndDate =
-        typeof ev.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ev.endDate.trim())
-          ? ev.endDate.trim()
-          : '';
-      const endDate = rawEndDate && rawEndDate > date ? rawEndDate : undefined;
-
-      const rawMembers = Array.isArray(ev.members) ? ev.members : [];
-      const members = Array.from(
-        new Set(
-          rawMembers
-            .map((m: unknown) => (typeof m === 'string' ? m.trim().toLowerCase() : ''))
-            .filter((m: string) => VALID_SCAN_MEMBERS.has(m))
-        )
-      );
-      if (members.length === 0) {
-        if (safeFocus === 'jimmy' || safeFocus === 'sea' || safeFocus === 'avocean') {
-          members.push(safeFocus);
-        } else {
-          members.push('jimmy', 'sea');
-        }
-      }
-
-      const rawCategory = typeof ev.category === 'string' ? ev.category.trim() : 'Event';
-      const category = VALID_SCAN_CATEGORIES.has(rawCategory) ? rawCategory : 'Event';
-
-      const time = typeof ev.time === 'string' ? ev.time.trim().slice(0, 32) : '';
-      const endTime = typeof ev.endTime === 'string' ? ev.endTime.trim().slice(0, 32) : '';
-      const isAllDay = Boolean(ev.isAllDay) || !time;
-      const timezone = typeof ev.timezone === 'string' && ev.timezone.trim() ? ev.timezone.trim().slice(0, 20) : 'BKK';
-      const rawLocation = typeof ev.location === 'string' ? ev.location.trim().slice(0, 200) : '';
-      const isOnlineOnly = Boolean(ev.isOnlineOnly) || isOnlineOnlyLocation(rawLocation);
-      const location = isOnlineOnly ? '' : rawLocation;
-      const rawGoogleMapsUrl = sanitizeGoogleMapsUrl(ev.locationUrl);
-      const locationUrl = isOnlineOnly
-        ? ''
-        : rawGoogleMapsUrl || buildGoogleMapsSearchUrl(location);
-
-      const watchPlatforms: Array<{ id: string; name: string; platform: string; url: string }> = [];
-      const seenWatchUrls = new Set<string>();
-      if (Array.isArray(ev.watchPlatforms)) {
-        for (let wpIdx = 0; wpIdx < ev.watchPlatforms.length && watchPlatforms.length < 8; wpIdx++) {
-          const wp = ev.watchPlatforms[wpIdx];
-          if (!wp || typeof wp !== 'object') continue;
-          const cleanWpUrl = sanitizePublicWebUrl((wp as any).url);
-          if (!cleanWpUrl || seenWatchUrls.has(cleanWpUrl.toLowerCase())) continue;
-          seenWatchUrls.add(cleanWpUrl.toLowerCase());
-          const wpPlatform =
-            typeof (wp as any).platform === 'string' && (wp as any).platform.trim()
-              ? (wp as any).platform.trim().slice(0, 40)
-              : inferWatchPlatformLabel(cleanWpUrl);
-          const wpName =
-            typeof (wp as any).name === 'string' && (wp as any).name.trim()
-              ? (wp as any).name.trim().slice(0, 80)
-              : wpPlatform;
-          watchPlatforms.push({
-            id: `wp-${Date.now()}-${i}-${wpIdx}`,
-            name: wpName,
-            platform: wpPlatform,
-            url: cleanWpUrl,
-          });
-        }
-      }
-
-      let description = typeof ev.description === 'string' ? ev.description.trim().slice(0, 5000) : '';
-      const hashtags = typeof ev.hashtags === 'string' ? ev.hashtags.trim().slice(0, 240) : '';
-      const link = sanitizeHttpUrl(ev.link);
-      const sourceName = typeof ev.sourceName === 'string' ? ev.sourceName.trim().slice(0, 120) : '';
-      const confidence = ev.confidence === 'medium' ? 'medium' : 'high';
-
-      const threadLinks: string[] = [];
-      const addThreadLink = (u: unknown) => {
-        const clean = sanitizeHttpUrl(u);
-        if (clean && !threadLinks.includes(clean) && threadLinks.length < 8) {
-          threadLinks.push(clean);
-        }
       };
-      if (link) addThreadLink(link);
-      if (Array.isArray(ev.threadLinks)) {
-        for (const tl of ev.threadLinks) addThreadLink(tl);
-      }
-
-      const posterUrls: string[] = [];
-      const addPosterUrl = (u: unknown) => {
-        const clean = sanitizePublicWebUrl(u);
-        if (clean && !posterUrls.includes(clean) && posterUrls.length < 12) {
-          posterUrls.push(clean);
-        }
-      };
-      if (Array.isArray(ev.posterUrls)) {
-        for (const p of ev.posterUrls) addPosterUrl(p);
-      }
-      if (typeof ev.posterUrl === 'string') {
-        addPosterUrl(ev.posterUrl);
-      }
-
-      const threadUpdates: string[] = [];
-      if (Array.isArray(ev.threadUpdates)) {
-        for (const note of ev.threadUpdates) {
-          if (typeof note === 'string' && note.trim() && threadUpdates.length < 8) {
-            threadUpdates.push(note.trim().slice(0, 240));
-          }
-        }
-      }
-
-      const xUrlsToHydrate = [...threadLinks].filter((u) => X_STATUS_URL_REGEX.test(u)).slice(0, 4);
-      const igUrlsToHydrate = [...threadLinks].filter((u) => INSTAGRAM_POST_URL_REGEX.test(u)).slice(0, 4);
-      const matchedHydratedParts: Array<{ url: string; text: string }> = [];
-      const seenMatchedPartUrls = new Set<string>();
-
-      for (const xUrl of xUrlsToHydrate) {
-        const sid = extractXStatusId(xUrl);
-        if (!sid) continue;
-        let hydrated = xHydrationByStatusId.get(sid);
-        if (hydrated === undefined) {
-          hydrated = await hydrateXStatusThread(xUrl);
-          xHydrationByStatusId.set(sid, hydrated);
-        }
-        if (hydrated) {
-          for (const photo of hydrated.allPhotos) addPosterUrl(photo);
-          for (const part of hydrated.parts) {
-            addThreadLink(part.url);
-            const partKey = part.url.toLowerCase();
-            if (part.text && !seenMatchedPartUrls.has(partKey)) {
-              seenMatchedPartUrls.add(partKey);
-              matchedHydratedParts.push({ url: part.url, text: part.text });
-            }
-          }
-          if (hydrated.parts.length > 1 && threadUpdates.length === 0) {
-            threadUpdates.push(
-              `Merged ${hydrated.parts.length} connected posts from @${hydrated.authorHandle}'s X thread (${hydrated.allPhotos.length} photo${hydrated.allPhotos.length === 1 ? '' : 's'})`
-            );
-          }
-        }
-      }
-
-      for (const igUrl of igUrlsToHydrate) {
-        const sc = extractInstagramShortcode(igUrl);
-        if (!sc) continue;
-        let hydrated = igHydrationByShortcode.get(sc);
-        if (hydrated === undefined) {
-          hydrated = await hydrateInstagramPost(igUrl);
-          igHydrationByShortcode.set(sc, hydrated);
-        }
-        if (hydrated) {
-          for (const photo of hydrated.allPhotos) addPosterUrl(photo);
-          for (const part of hydrated.parts) {
-            addThreadLink(part.url);
-            const partKey = part.url.toLowerCase();
-            if (part.text && !seenMatchedPartUrls.has(partKey)) {
-              seenMatchedPartUrls.add(partKey);
-              matchedHydratedParts.push({ url: part.url, text: part.text });
-            }
-          }
-        }
-      }
-
-      if (matchedHydratedParts.length > 0) {
-        description = matchedHydratedParts
-          .map((p) => p.text)
-          .join('\n\n')
-          .slice(0, 5000);
-      }
-
-      if (rawEvents.length === 1 && hydratedInputThreads.length > 0 && posterUrls.length === 0) {
-        const fallbackTexts: string[] = [];
-        for (const th of hydratedInputThreads) {
-          for (const photo of th.allPhotos) addPosterUrl(photo);
-          for (const part of th.parts) {
-            addThreadLink(part.url);
-            if (part.text) fallbackTexts.push(part.text);
-          }
-        }
-        if (fallbackTexts.length > 0 && matchedHydratedParts.length === 0) {
-          description = fallbackTexts.join('\n\n').slice(0, 5000);
-        }
-      }
-
-      const regObj = ev.registration && typeof ev.registration === 'object' ? ev.registration : null;
-      const registrationStartDate = sanitizeOptionalDateKey(regObj?.startDate);
-      const registrationEndDate = sanitizeOptionalDateKey(regObj?.endDate);
-      const registration =
-        registrationStartDate || registrationEndDate || sanitizeOptionalString(regObj?.notes, 600) || sanitizeHttpUrl(regObj?.url)
-          ? {
-              startDate: registrationStartDate,
-              startTime: sanitizeOptionalString(regObj?.startTime, 32),
-              endDate: registrationEndDate,
-              endTime: sanitizeOptionalString(regObj?.endTime, 32),
-              url: sanitizeHttpUrl(regObj?.url) || undefined,
-              notes: sanitizeOptionalString(regObj?.notes, 600),
-            }
-          : undefined;
-
-      const purchObj = ev.purchasing && typeof ev.purchasing === 'object' ? ev.purchasing : null;
-      const isFanMeeting = category === 'Fan Meeting' || /fan\s*meeting/i.test(title);
-      const purchasingStartDate = sanitizeOptionalDateKey(purchObj?.startDate);
-      const rawPurchasingEndDate = sanitizeOptionalDateKey(purchObj?.endDate);
-      const hasPurchasingInfo = Boolean(
-        purchasingStartDate || rawPurchasingEndDate || sanitizeOptionalString(purchObj?.notes, 600) || sanitizeHttpUrl(purchObj?.url)
-      );
-      const purchasingEndDate = hasPurchasingInfo && isFanMeeting
-        ? (endDate || date)
-        : rawPurchasingEndDate;
-      const purchasing = hasPurchasingInfo
-        ? {
-            startDate: purchasingStartDate,
-            startTime: sanitizeOptionalString(purchObj?.startTime, 32),
-            endDate: purchasingEndDate,
-            endTime: sanitizeOptionalString(purchObj?.endTime, 32),
-            url: sanitizeHttpUrl(purchObj?.url) || undefined,
-            notes: sanitizeOptionalString(purchObj?.notes, 600),
-          }
-        : undefined;
-
-      const winObj = ev.winnerAnnouncement && typeof ev.winnerAnnouncement === 'object' ? ev.winnerAnnouncement : null;
-      const winnerDate = sanitizeOptionalDateKey(winObj?.date);
-      const winnerAnnouncement =
-        winnerDate || sanitizeOptionalString(winObj?.notes, 600)
-          ? {
-              date: winnerDate,
-              time: sanitizeOptionalString(winObj?.time, 32),
-              url: sanitizeHttpUrl(winObj?.url) || undefined,
-              notes: sanitizeOptionalString(winObj?.notes, 600),
-            }
-          : undefined;
-
-      const allTitleTokens = new Set(normTitle.split(' ').filter((w) => w.length >= 3));
-      const candidateStatusIds = new Set(
-        threadLinks.map((u) => extractXStatusId(u)).filter((id): id is string => Boolean(id))
-      );
-      const candidateIgShortcodes = new Set(
-        threadLinks.map((u) => extractInstagramShortcode(u)).filter((id): id is string => Boolean(id))
-      );
-
-      let matchedExistingTitle: string | undefined;
-      for (const existing of sanitizedExisting) {
-        if (existing.link) {
-          const existingSid = extractXStatusId(existing.link);
-          const existingIgSc = extractInstagramShortcode(existing.link);
-          if (
-            threadLinks.some((u) => u.toLowerCase() === existing.link!.toLowerCase()) ||
-            (existingSid && candidateStatusIds.has(existingSid)) ||
-            (existingIgSc && candidateIgShortcodes.has(existingIgSc))
-          ) {
-            matchedExistingTitle = existing.title;
-            break;
-          }
-        }
-
-        const dayDiff = daysBetweenDateKeys(existing.date, date);
-        if (dayDiff > 1) continue;
-
-        const normExisting = normalizeForMatch(existing.title);
-        if (normExisting === normTitle || normExisting.includes(normTitle) || normTitle.includes(normExisting)) {
-          matchedExistingTitle = existing.title;
-          break;
-        }
-
-        const existingDistinct = extractDistinctiveTokens(existing.title);
-        const sharedDistinct = existingDistinct.filter((w) => candidateDistinct.has(w)).length;
-
-        if (dayDiff === 0) {
-          const existingAllTokens = normExisting.split(' ').filter((w) => w.length >= 3);
-          const sharedAll = existingAllTokens.filter((w) => allTitleTokens.has(w)).length;
-          if (
-            sharedDistinct >= 1 ||
-            (sharedAll >= 2 && existingAllTokens.length > 0 && sharedAll / Math.min(existingAllTokens.length, Math.max(1, allTitleTokens.size)) >= 0.45)
-          ) {
-            matchedExistingTitle = existing.title;
-            break;
-          }
-        } else if (dayDiff === 1 && sharedDistinct >= 2) {
-          matchedExistingTitle = existing.title;
-          break;
-        }
-      }
-
-      validatedEvents.push({
-        id: `scan-${Date.now()}-${i}`,
-        title,
-        date,
-        ...(endDate ? { endDate } : {}),
-        isAllDay,
-        time: isAllDay ? '' : time,
-        ...(endTime && !isAllDay ? { endTime } : {}),
-        timezone: isAllDay ? undefined : timezone,
-        location,
-        ...(locationUrl ? { locationUrl } : {}),
-        ...(watchPlatforms.length > 0 ? { watchPlatforms } : {}),
-        members,
-        category,
-        description,
-        hashtags,
-        link: link || threadLinks[0] || '',
-        threadLinks,
-        threadUpdates,
-        posterUrls,
-        ...(registration ? { registration } : {}),
-        ...(purchasing ? { purchasing } : {}),
-        ...(winnerAnnouncement ? { winnerAnnouncement } : {}),
-        sourceName,
-        confidence,
-        isPossibleDuplicate: Boolean(matchedExistingTitle),
-        ...(matchedExistingTitle ? { matchedExistingTitle } : {}),
-      });
     }
 
-    validatedEvents.sort((a, b) => {
-      const dupDiff = Number(Boolean(a.isPossibleDuplicate)) - Number(Boolean(b.isPossibleDuplicate));
-      if (dupDiff !== 0) return dupDiff;
-      return String(a.date).localeCompare(String(b.date));
-    });
+    if (safeTargetSection === 'fanclubs') {
+      const fanClubs = hydratedThreads.map((th, idx) =>
+        buildFanClubCandidateFromThread(th, idx, todayBkk, safeExistingItems, safeExistingFanClubs)
+      );
+      return {
+        status: 200,
+        payload: {
+          targetSection: 'fanclubs',
+          fanClubs,
+          scanNote: `Extracted ${fanClubs.length} fan club item${fanClubs.length === 1 ? '' : 's'} directly from your pasted link${sanitizedSourceUrls.length === 1 ? '' : 's'} (free direct fetch).${failedNote}`,
+          windowLabel: 'Direct Link Extraction • Fan Clubs',
+          scannedAt,
+        },
+      };
+    }
 
-    const newCount = validatedEvents.filter((e) => !e.isPossibleDuplicate).length;
-    const duplicateCount = validatedEvents.length - newCount;
+    if (safeTargetSection === 'food_support') {
+      const foodProjects = hydratedThreads.map((th, idx) =>
+        buildFoodSupportCandidateFromThread(th, idx, todayBkk, safeExistingItems)
+      );
+      return {
+        status: 200,
+        payload: {
+          targetSection: 'food_support',
+          foodProjects,
+          scanNote: `Extracted ${foodProjects.length} food support project${foodProjects.length === 1 ? '' : 's'} directly from your pasted link${sanitizedSourceUrls.length === 1 ? '' : 's'} (free direct fetch).${failedNote}`,
+          windowLabel: 'Direct Link Extraction • Food Support',
+          scannedAt,
+        },
+      };
+    }
 
-    const scanNote =
-      sanitizedSourceUrls.length > 0
-        ? scanNotes[0] ||
-          (validatedEvents.length > 0
-            ? `Extracted ${validatedEvents.length} event${validatedEvents.length === 1 ? '' : 's'} from your pasted post/thread link${sanitizedSourceUrls.length === 1 ? '' : 's'}.`
-            : 'Could not find a scheduled event in the provided link(s).')
-        : newCount > 0
-          ? `Found ${newCount} new schedule announcement${newCount === 1 ? '' : 's'}${duplicateCount > 0 ? ` (${duplicateCount} already on your calendar hidden by default)` : ''}.`
-          : duplicateCount > 0
-            ? `No additional web-indexed events were found beyond the ${duplicateCount} already on your calendar. For brand-new X/IG/FB posts from the last few hours, switch to "Paste Post / Thread Links" above.`
-            : scanNotes[0] || 'No new publicly indexed announcements were found for this period.';
-
+    // Default: schedules
+    const events = hydratedThreads.map((th, idx) =>
+      buildScheduleCandidateFromThread(th, idx, todayBkk, safeExistingEvents)
+    );
     return {
       status: 200,
       payload: {
-        scannedAt: new Date().toISOString(),
-        windowLabel: sanitizedSourceUrls.length > 0 ? 'Direct Post / Thread Scan' : windowLabel,
-        scanNote,
-        newCount,
-        duplicateCount,
-        events: validatedEvents,
-        groundingSources,
+        targetSection: 'schedules',
+        events,
+        scanNote: `Extracted ${events.length} schedule${events.length === 1 ? '' : 's'} & all attached photos directly from your pasted link${sanitizedSourceUrls.length === 1 ? '' : 's'} (free direct fetch). Review or click Edit in Form if you want to tweak any field.${failedNote}`,
+        windowLabel: 'Direct Link Extraction • Schedules',
+        scannedAt,
       },
     };
   } catch (error: any) {
-    console.error('Owner schedule scan error:', error);
+    console.error('Owner link extraction error:', error);
     return {
       status: 500,
-      payload: { error: error?.message || 'Failed to scan for new schedules. Please try again.' },
+      payload: {
+        error: error?.message || 'Could not extract data from the pasted link(s). Please try again.',
+      },
     };
   }
 }

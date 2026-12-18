@@ -48,8 +48,7 @@ import {
   ArrowDown,
   ArrowUpDown,
   Copy,
-  AlertTriangle,
-  Radar
+  AlertTriangle
 } from 'lucide-react';
 import type { CareerProject, ProjectCategory, ProjectArtist, ProjectStatus, ProjectLink, ActorProfile } from '../types/projects';
 import { PROJECT_CATEGORIES, getProjectChronologicalScore } from '../types/projects';
@@ -92,7 +91,10 @@ export const PROJECT_WATCH_PLATFORMS = [
   { value: 'TikTok', label: 'TikTok' },
   { value: 'Facebook', label: 'Facebook' },
   { value: 'LINE', label: 'LINE' },
+  { value: 'LINE Shopping', label: 'LINE Shopping' },
   { value: 'LINE OpenChat', label: 'LINE OpenChat' },
+  { value: 'Shopee', label: 'Shopee' },
+  { value: 'Lazada', label: 'Lazada' },
   { value: 'Weibo', label: 'Weibo' },
   { value: 'Shop', label: 'Shop / Merch' },
   { value: 'Website', label: 'Official Website' }
@@ -124,8 +126,11 @@ export function detectProjectWatchPlatform(url: string): { platform: string; lab
   if (u.includes('twitter.com') || u.includes('x.com')) return { platform: 'X', label: 'X / Twitter' };
   if (u.includes('tiktok.com')) return { platform: 'TikTok', label: 'TikTok' };
   if (u.includes('facebook.com') || u.includes('fb.watch') || u.includes('fb.com')) return { platform: 'Facebook', label: 'Facebook' };
+  if (u.includes('shop.line.me')) return { platform: 'LINE Shopping', label: 'LINE Shopping' };
   if (u.includes('openchat') && u.includes('line.me')) return { platform: 'LINE OpenChat', label: 'LINE OpenChat' };
   if (u.includes('line.me') || u.includes('lin.ee')) return { platform: 'LINE', label: 'LINE' };
+  if (u.includes('shopee.')) return { platform: 'Shopee', label: 'Shopee Official Store' };
+  if (u.includes('lazada.')) return { platform: 'Lazada', label: 'Lazada Official Store' };
   if (u.includes('weibo.com') || u.includes('weibo.cn')) return { platform: 'Weibo', label: 'Weibo' };
   return null;
 }
@@ -912,7 +917,25 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   const [formDirector, setFormDirector] = useState<string>('');
   const [formEpisodeCount, setFormEpisodeCount] = useState<string>('');
   const [formYear, setFormYear] = useState<string>('2023–2024');
+  const [formReleaseDate, setFormReleaseDate] = useState<string>('');
   const [formFilmedPeriod, setFormFilmedPeriod] = useState<string>('');
+
+  const formatProjectReleaseDate = (dateStr?: string): string => {
+    if (!dateStr) return '';
+    const trimmed = dateStr.trim();
+    if (!trimmed) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const [y, m, d] = trimmed.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      return dt.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+    }
+    return trimmed;
+  };
   const [formStatus, setFormStatus] = useState<ProjectStatus>('released');
   const [formDescription, setFormDescription] = useState<string>('');
   const [formImageUrl, setFormImageUrl] = useState<string>('');
@@ -1439,6 +1462,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     setFormDirector('');
     setFormEpisodeCount('');
     setFormYear('');
+    setFormReleaseDate('');
     setFormFilmedPeriod('');
     setFormStatus(
       initialCategory === 'owned_brands' || initialCategory === 'partner_brands'
@@ -1523,6 +1547,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     setFormDirector(proj.director || '');
     setFormEpisodeCount(proj.episodeCount || '');
     setFormYear(proj.year || '');
+    setFormReleaseDate(proj.releaseDate || '');
     setFormFilmedPeriod(proj.filmedPeriod || '');
     setFormStatus(proj.status);
     setFormDescription(proj.description);
@@ -1552,12 +1577,25 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       (proj.customWebsites || []).map((w, idx) => ({ id: `site-${idx}-${Date.now()}`, label: w.label || 'Official Website', url: w.url }))
     );
     // Load watchLinks or fall back to primaryLink + extraLinks
-    const existingLinks = proj.watchLinks && proj.watchLinks.length > 0
+    const rawExistingLinks = proj.watchLinks && proj.watchLinks.length > 0
       ? proj.watchLinks
       : [
           ...(proj.primaryLink ? [{ label: proj.extraLinks?.[0]?.label || 'Official Link', url: proj.primaryLink, platform: proj.platform || 'Website' }] : []),
           ...(proj.extraLinks || [])
         ];
+    const existingLinks = rawExistingLinks.map((lnk) => {
+      const detected = detectProjectWatchPlatform(lnk.url);
+      if (
+        detected &&
+        (!lnk.platform ||
+          lnk.platform === 'Shop' ||
+          lnk.platform === 'Website' ||
+          (lnk.platform === 'LINE' && detected.platform === 'LINE Shopping'))
+      ) {
+        return { ...lnk, platform: detected.platform };
+      }
+      return lnk;
+    });
     setFormWatchLinks(
       existingLinks.length > 0
         ? existingLinks
@@ -1711,7 +1749,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       seaRole: !isBrand ? (trimmedSea || undefined) : undefined,
       director: !isBrand ? (formDirector.trim() || undefined) : undefined,
       episodeCount: !isBrand ? (formEpisodeCount.trim() || undefined) : undefined,
-      year: !isBrand ? (formYear.trim() || undefined) : undefined,
+      year: !isBrand ? (formYear.trim() || (formReleaseDate.trim() ? formReleaseDate.trim().slice(0, 4) : undefined)) : undefined,
+      releaseDate: formReleaseDate.trim() || undefined,
       filmedPeriod: !isBrand ? (formFilmedPeriod.trim() || undefined) : undefined,
       status: isBrand && formStatus === 'guest' ? 'active' : formStatus,
       description: formDescription.trim(),
@@ -2504,11 +2543,11 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                 <button
                   type="button"
                   onClick={onOpenOwnerScanner}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs border border-emerald-500/80 cursor-pointer active:scale-95 transition-all"
-                  title="Owner Only: Auto-scan web or paste X/IG/YouTube links to add new Projects"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-extrabold text-white bg-sky-600 hover:bg-sky-700 shadow-xs border border-sky-500/80 cursor-pointer active:scale-95 transition-all"
+                  title="Owner Only: Paste X/IG/YouTube links to auto-extract new Projects for free"
                 >
-                  <Radar className="w-3.5 h-3.5" />
-                  <span>Check New Projects</span>
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Paste Project Links</span>
                 </button>
               )}
               {canEdit && (
@@ -3415,6 +3454,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                                 <img
                                   src={proj.avatarUrl}
                                   alt={`${primaryEnglishTitle} display photo`}
+                                  referrerPolicy="no-referrer"
                                   className="w-20 h-20 sm:w-24 sm:h-24 rounded-full border-2 border-slate-200 dark:border-slate-700 shadow-md object-cover bg-white dark:bg-slate-800 group-hover/avatar:scale-105 transition-transform duration-200"
                                   onError={(e) => {
                                     (e.target as HTMLElement).style.display = 'none';
@@ -3644,10 +3684,26 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                           </div>
                         )}
 
-                        {/* Release / On-Air Period, Episode Count & Filmed Month / Year (Above Description / Synopsis, not for brands) */}
-                        {!isBrand && (proj.year || proj.episodeCount || displayFilmedPeriod) && (
+                        {/* Date of Release (Brands) */}
+                        {isBrand && proj.releaseDate && (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            {proj.year && (
+                            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200/70 dark:border-purple-800/70 ${typo.meta}`}>
+                              <Calendar className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                              <span>Released {formatProjectReleaseDate(proj.releaseDate)}</span>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Release Date / On-Air Period, Episode Count & Filmed Month / Year (Above Description / Synopsis, not for brands) */}
+                        {!isBrand && (proj.releaseDate || proj.year || proj.episodeCount || displayFilmedPeriod) && (
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {proj.releaseDate && (
+                              <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200/70 dark:border-purple-800/70 ${typo.meta}`}>
+                                <Calendar className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                                <span>Released {formatProjectReleaseDate(proj.releaseDate)}</span>
+                              </div>
+                            )}
+                            {proj.year && (!proj.releaseDate || proj.year.trim() !== proj.releaseDate.trim().slice(0, 4)) && (
                               <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 ${typo.meta}`}>
                                 <Calendar className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
                                 <span>{proj.year}</span>
@@ -4235,6 +4291,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                         <img
                           src={formAvatarUrl}
                           alt="Brand Logo"
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                           onError={(e) => ((e.target as HTMLElement).style.display = 'none')}
                         />
@@ -4527,25 +4584,69 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
               {/* Status and Release / Filmed Period: Streamlined for Brands vs Shows */}
               {isBrandProject ? (
-                <div>
-                  <label className="block text-xs font-bold text-[#526586] dark:text-slate-400 mb-1 flex items-center justify-between">
-                    <span>Brand Status</span>
-                    <span className="text-[10.5px] font-bold text-purple-600 dark:text-purple-400">
-                      Active or Non-Active Venture
-                    </span>
-                  </label>
-                  <select
-                    value={formStatus === 'released' ? 'released' : formStatus === 'upcoming' ? 'upcoming' : 'active'}
-                    onChange={(e) => setFormStatus(e.target.value as ProjectStatus)}
-                    className="w-full rounded-xl border border-purple-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-xs font-bold text-[#1A3668] dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
-                  >
-                    <option value="active">🟢 Active (Current Brand / In Business)</option>
-                    <option value="released">⚪ Non-Active (Past / Concluded / Inactive)</option>
-                    <option value="upcoming">🕒 Upcoming Launch</option>
-                  </select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#526586] dark:text-slate-400 mb-1 flex items-center justify-between">
+                      <span>Brand Status</span>
+                      <span className="text-[10.5px] font-bold text-purple-600 dark:text-purple-400">
+                        Active or Non-Active
+                      </span>
+                    </label>
+                    <select
+                      value={formStatus === 'released' ? 'released' : formStatus === 'upcoming' ? 'upcoming' : 'active'}
+                      onChange={(e) => setFormStatus(e.target.value as ProjectStatus)}
+                      className="w-full rounded-xl border border-purple-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-xs font-bold text-[#1A3668] dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                    >
+                      <option value="active">🟢 Active (Current Brand / In Business)</option>
+                      <option value="released">⚪ Non-Active (Past / Concluded / Inactive)</option>
+                      <option value="upcoming">🕒 Upcoming Launch</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#526586] dark:text-slate-400 mb-1 flex items-center justify-between">
+                      <span>Date of Release / Launch</span>
+                      {formReleaseDate && (
+                        <button
+                          type="button"
+                          onClick={() => setFormReleaseDate('')}
+                          className="text-[10.5px] font-bold text-slate-400 hover:text-rose-500 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </label>
+                    <input
+                      type="date"
+                      value={formReleaseDate}
+                      onChange={(e) => setFormReleaseDate(e.target.value)}
+                      className="w-full rounded-xl border border-purple-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#526586] dark:text-slate-400 mb-1 flex items-center justify-between">
+                      <span>Date of Release</span>
+                      {formReleaseDate && (
+                        <button
+                          type="button"
+                          onClick={() => setFormReleaseDate('')}
+                          className="text-[10px] font-bold text-slate-400 hover:text-rose-500 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </label>
+                    <input
+                      type="date"
+                      value={formReleaseDate}
+                      onChange={(e) => setFormReleaseDate(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-[#1A3668] dark:text-white focus:outline-none focus:border-purple-400"
+                    />
+                  </div>
+
                   <div>
                     <label className="block text-xs font-bold text-[#526586] dark:text-slate-400 mb-1">
                       Release / On-Air Period
@@ -4879,6 +4980,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                                     <img
                                       src={formAvatarUrl}
                                       alt="Brand avatar"
+                                      referrerPolicy="no-referrer"
                                       className="w-7 h-7 rounded-full object-cover border-2 border-white/80 shadow-xs shrink-0"
                                     />
                                   )}
@@ -5564,7 +5666,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                             <div className="absolute bottom-3 inset-x-3 z-30 space-y-1.5 pointer-events-none">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-[11px] font-bold text-white/90 drop-shadow-xs">
-                                  {formYear || 'Year'}
+                                  {formReleaseDate ? formatProjectReleaseDate(formReleaseDate) : (formYear || 'Year')}
                                 </span>
                                 {(() => {
                                   const statusObj = getStatusBadge(formStatus, formCategory);

@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
-  Radar,
   Crown,
   Sparkles,
   CheckCircle2,
@@ -12,10 +11,8 @@ import {
   Clock,
   MapPin,
   AlertTriangle,
-  Globe,
   RefreshCw,
   CheckCheck,
-  Search,
   Images,
   MessageSquarePlus,
   Link2,
@@ -112,6 +109,8 @@ export interface ScannedProjectCandidate {
   episodeCount?: string;
   platform?: string;
   description?: string;
+  avatarUrl?: string;
+  bannerUrl?: string;
   posterUrls?: string[];
   primaryLink?: string;
   watchLinks?: Array<{ label: string; platform?: string; url: string }>;
@@ -223,10 +222,6 @@ interface OwnerScheduleScannerModalProps {
   onApproveFoodSupport?: (candidate: ScannedFoodSupportCandidate) => Promise<boolean>;
 }
 
-type FocusMemberOption = 'all' | 'jimmy' | 'sea' | 'avocean';
-type WindowModeOption = 'upcoming_60' | 'selected_month';
-type ScanModeTab = 'web_scan' | 'direct_links';
-
 const SECTION_META: Record<
   ScannerTargetSection,
   {
@@ -234,12 +229,8 @@ const SECTION_META: Record<
     shortLabel: string;
     modalTitle: string;
     subtitle: string;
-    webBtnLabel: string;
     linkBtnLabel: string;
-    keywordPlaceholder: string;
     linksPlaceholder: string;
-    emptyReadyTitleWeb: string;
-    emptyReadyDescWeb: string;
     emptyReadyDescLinks: string;
     itemNounSingular: string;
     itemNounPlural: string;
@@ -249,18 +240,13 @@ const SECTION_META: Record<
   schedules: {
     label: 'Schedules',
     shortLabel: 'Schedules',
-    modalTitle: 'Check for New Schedules',
-    subtitle: 'Auto-scan public web announcements or paste X/IG/FB links to extract threads, all photos & dates.',
-    webBtnLabel: 'Scan for New Schedules',
+    modalTitle: 'Extract Schedules from Links',
+    subtitle: 'Paste X/Twitter, Instagram, YouTube, or webpage links to auto-extract threads, dates, venues & all photos for free.',
     linkBtnLabel: 'Extract Schedule',
-    keywordPlaceholder: 'Optional keyword (e.g., Hong Kong, Lavojoy, fan meeting, TikTok live...)',
     linksPlaceholder:
-      'Paste one or multiple post links (one per line):\nhttps://x.com/StarArena_/status/...\nhttps://www.instagram.com/p/...',
-    emptyReadyTitleWeb: 'Ready to scan for new schedules not yet on your calendar',
-    emptyReadyDescWeb:
-      'Runs English & Thai searches across GMMTV schedules, international fan meetings, and brand livestreams — and hides events already on your calendar.',
+      'Paste one or multiple post links (one per line):\nhttps://x.com/GMMTV/status/...\nhttps://www.instagram.com/p/...',
     emptyReadyDescLinks:
-      'Paste multiple event posts at once or a thread of replies. We pull the full Thai/English details, every attached poster photo, and registration/sale/winner dates.',
+      'Paste multiple event posts at once or a thread of replies. We pull the full original-language details, every attached poster photo, and ticket/registration/winner dates directly with zero AI fees.',
     itemNounSingular: 'schedule',
     itemNounPlural: 'schedules',
     existingLabel: 'Already on Calendar',
@@ -268,18 +254,13 @@ const SECTION_META: Record<
   projects: {
     label: 'Projects',
     shortLabel: 'Projects',
-    modalTitle: 'Check for New Projects',
-    subtitle: 'Auto-scan or paste X/IG/YouTube links to add new series, movies, MVs, guestings & brand endorsements.',
-    webBtnLabel: 'Scan for New Projects',
+    modalTitle: 'Extract Projects from Links',
+    subtitle: 'Paste X/Twitter, Instagram, YouTube, or official links to auto-extract series, movies, MVs, guestings & brand deals for free.',
     linkBtnLabel: 'Extract Project',
-    keywordPlaceholder: 'Optional keyword (e.g., My Magic Prophecy, OST, presenter, variety show...)',
     linksPlaceholder:
       'Paste X/Twitter, Instagram, YouTube, or announcement links (one per line):\nhttps://www.youtube.com/watch?v=...\nhttps://x.com/GMMTV/status/...',
-    emptyReadyTitleWeb: 'Ready to scan for new series, music videos, guestings & brand deals',
-    emptyReadyDescWeb:
-      'Searches English & Thai announcements for new dramas, movies, OSTs, variety appearances, and brand partnerships not yet in your Projects Hub.',
     emptyReadyDescLinks:
-      'Paste a YouTube MV/trailer link, X/Twitter announcement, or Instagram brand reveal to pull the title, roles, links, original-language details, and photos.',
+      'Paste a YouTube MV/trailer link, X/Twitter announcement, or Instagram brand reveal to pull the title, links, original-language details, and photos directly.',
     itemNounSingular: 'project',
     itemNounPlural: 'projects',
     existingLabel: 'Already in Projects Hub',
@@ -287,18 +268,13 @@ const SECTION_META: Record<
   fanclubs: {
     label: 'Fan Clubs',
     shortLabel: 'Fan Clubs',
-    modalTitle: 'Check for New Fan Clubs & Events',
-    subtitle: 'Auto-scan or paste fanbase X/IG/FB posts to add Fan Clubs or attach cup sleeves, birthday cafes & watch parties.',
-    webBtnLabel: 'Scan Fan Clubs & Events',
+    modalTitle: 'Extract Fan Clubs & Events from Links',
+    subtitle: 'Paste fanbase X/Twitter, Instagram, or webpage links to add Fan Clubs or cup sleeves, birthday cafes & watch parties for free.',
     linkBtnLabel: 'Extract Fan Club / Event',
-    keywordPlaceholder: 'Optional keyword (e.g., Philippines, cup sleeve, birthday cafe, watch party...)',
     linksPlaceholder:
       'Paste a fanbase profile/intro post OR a cup sleeve / birthday cafe / fan project post:\nhttps://x.com/JimmySea_OFC/status/...\nhttps://www.instagram.com/p/...',
-    emptyReadyTitleWeb: 'Ready to scan for fan clubs & fan-organized events',
-    emptyReadyDescWeb:
-      'Discovers international fanbases as well as cup sleeve cafes, birthday projects, watch parties, and gatherings — automatically matching existing Fan Clubs.',
     emptyReadyDescLinks:
-      'Paste a fanbase announcement or cup sleeve / birthday cafe tweet. We detect whether it is a Fan Club profile or a Fan Club Event and pull all posters & venue maps.',
+      'Paste a fanbase announcement or cup sleeve / birthday cafe post. We detect whether it is a Fan Club profile or a Fan Club Event and pull all posters & venue maps directly.',
     itemNounSingular: 'fan club item',
     itemNounPlural: 'fan club items',
     existingLabel: 'Already in Fan Directory',
@@ -306,18 +282,13 @@ const SECTION_META: Record<
   food_support: {
     label: 'Food Support',
     shortLabel: 'Food Support',
-    modalTitle: 'Check for New Food Support',
-    subtitle: 'Auto-scan or paste X/IG/FB posts to add food trucks, coffee carts, snack boxes, cakes, gifts & LED projects.',
-    webBtnLabel: 'Scan Food Support Projects',
+    modalTitle: 'Extract Food Support from Links',
+    subtitle: 'Paste X/Twitter, Instagram, or webpage links to add food trucks, coffee carts, snack boxes, cakes, gifts & LED projects for free.',
     linkBtnLabel: 'Extract Food Support',
-    keywordPlaceholder: 'Optional keyword (e.g., coffee truck, filming support, birthday LED, flower stand...)',
     linksPlaceholder:
       'Paste X/Twitter, Instagram, or Facebook food support / gifting announcement links:\nhttps://x.com/.../status/...\nhttps://www.instagram.com/p/...',
-    emptyReadyTitleWeb: 'Ready to scan for new food support & gifting projects',
-    emptyReadyDescWeb:
-      'Searches Thai & English fanbases for food trucks, coffee carts, snack boxes, flower stands, custom cakes, and LED billboard projects.',
     emptyReadyDescLinks:
-      'Paste a food support or gifting thread to extract the organizer, fundraising goal, donation link, deadline, full original-language announcement, and all photos.',
+      'Paste a food support or gifting thread to extract the organizer, fundraising goal, donation link, deadline, full original-language announcement, and all photos directly.',
     itemNounSingular: 'food support project',
     itemNounPlural: 'food support projects',
     existingLabel: 'Already in Food Support',
@@ -452,12 +423,8 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
   onApproveFoodSupport,
 }) => {
   const [activeSection, setActiveSection] = useState<ScannerTargetSection>(initialSection);
-  const [scanMode, setScanMode] = useState<ScanModeTab>('web_scan');
-  const [focusMember, setFocusMember] = useState<FocusMemberOption>('all');
-  const [windowMode, setWindowMode] = useState<WindowModeOption>('upcoming_60');
-  const [projectCategoryFocus, setProjectCategoryFocus] = useState<'all' | ProjectCategory>('all');
-  const [customTopic, setCustomTopic] = useState('');
   const [sourceLinksInput, setSourceLinksInput] = useState('');
+  const [combineIntoSingle, setCombineIntoSingle] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState('');
   const [hasScanned, setHasScanned] = useState(false);
@@ -472,7 +439,6 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
   const [foodCandidates, setFoodCandidates] = useState<ScannedFoodSupportCandidate[]>([]);
   const [selectedClubForEvent, setSelectedClubForEvent] = useState<Record<string, string>>({});
 
-  const [groundingSources, setGroundingSources] = useState<GroundingSourceItem[]>([]);
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({});
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [isApprovingAll, setIsApprovingAll] = useState(false);
@@ -492,7 +458,6 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       setProjectCandidates([]);
       setFanClubCandidates([]);
       setFoodCandidates([]);
-      setGroundingSources([]);
       setAddedIds({});
       setDismissedIds({});
       setShowDuplicates(false);
@@ -512,7 +477,6 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
     setProjectCandidates([]);
     setFanClubCandidates([]);
     setFoodCandidates([]);
-    setGroundingSources([]);
     setAddedIds({});
     setDismissedIds({});
     setShowDuplicates(false);
@@ -521,19 +485,6 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
   };
 
   const sectionMeta = SECTION_META[activeSection];
-
-  const targetMonthKey = useMemo(() => {
-    const y = currentMonthDate.getFullYear();
-    const m = String(currentMonthDate.getMonth() + 1).padStart(2, '0');
-    return `${y}-${m}`;
-  }, [currentMonthDate]);
-
-  const targetMonthLabel = useMemo(() => {
-    return currentMonthDate.toLocaleDateString('en-US', {
-      month: 'long',
-      year: 'numeric',
-    });
-  }, [currentMonthDate]);
 
   const parsedSourceUrls = useMemo(
     () => parseUrlsFromText(sourceLinksInput),
@@ -581,8 +532,8 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       return;
     }
 
-    if (scanMode === 'direct_links' && parsedSourceUrls.length === 0) {
-      setScanError('Paste at least one X/Twitter, Instagram, Facebook, YouTube, or announcement URL first.');
+    if (parsedSourceUrls.length === 0) {
+      setScanError('Paste at least one X/Twitter, Instagram, YouTube, Facebook, or announcement URL first.');
       return;
     }
 
@@ -594,12 +545,8 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
         ownerEmail,
         ownerPassword,
         targetSection: activeSection,
-        focusMember,
-        windowMode,
-        targetMonth: targetMonthKey,
-        projectCategoryFocus,
-        customTopic: customTopic.trim(),
-        sourceUrls: scanMode === 'direct_links' ? parsedSourceUrls : [],
+        sourceUrls: parsedSourceUrls,
+        combineIntoSingle: parsedSourceUrls.length > 1 ? combineIntoSingle : false,
       };
 
       if (activeSection === 'schedules') {
@@ -672,10 +619,10 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
         setScanError(
           data?.error ||
             (response.status === 405
-              ? 'This live site is currently serving static files only (HTTP 405). Redeploy with the updated Cloudflare Worker (and GEMINI_API_KEY secret) or run the scan from your AI Studio app URL.'
+              ? 'This live site is currently serving static files only (HTTP 405). Redeploy with the updated Cloudflare Worker or run the extractor from your AI Studio app URL.'
               : response.status === 504 || response.status === 502
-                ? 'The scan timed out while fetching the link. Please try again.'
-                : `Could not complete scan (HTTP ${response.status}). Please try again.`)
+                ? 'The request timed out while fetching the link. Please try again.'
+                : `Could not extract link (HTTP ${response.status}). Please try again.`)
         );
         return;
       }
@@ -684,7 +631,6 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       setScanNote(typeof data.scanNote === 'string' ? data.scanNote : '');
       setWindowLabel(typeof data.windowLabel === 'string' ? data.windowLabel : '');
       setScannedAt(typeof data.scannedAt === 'string' ? data.scannedAt : new Date().toISOString());
-      setGroundingSources(Array.isArray(data.groundingSources) ? data.groundingSources : []);
       setAddedIds({});
       setDismissedIds({});
       setShowDuplicates(false);
@@ -794,12 +740,26 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
     }
   };
 
+  const handleClearProjectBrandImage = (candidateId: string, field: 'avatarUrl' | 'bannerUrl') => {
+    setProjectCandidates((prev) =>
+      prev.map((c) => (c.id === candidateId ? { ...c, [field]: undefined } : c))
+    );
+  };
+
   const handleApproveProjectItem = async (candidate: ScannedProjectCandidate) => {
     if (!onApproveProject || addedIds[candidate.id] || approvingId) return;
     setApprovingId(candidate.id);
     try {
       const ok = await onApproveProject({
         ...candidate,
+        avatarUrl:
+          candidate.avatarUrl && isSafeHttpUrl(candidate.avatarUrl) && !failedImages[candidate.avatarUrl]
+            ? candidate.avatarUrl
+            : undefined,
+        bannerUrl:
+          candidate.bannerUrl && isSafeHttpUrl(candidate.bannerUrl) && !failedImages[candidate.bannerUrl]
+            ? candidate.bannerUrl
+            : undefined,
         posterUrls: cleanPhotoList(candidate.posterUrls),
       });
       if (ok) setAddedIds((prev) => ({ ...prev, [candidate.id]: true }));
@@ -856,7 +816,18 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       } else if (activeSection === 'projects' && onApproveProject) {
         for (const item of projectCandidates) {
           if (dismissedIds[item.id] || item.isPossibleDuplicate || addedIds[item.id]) continue;
-          const ok = await onApproveProject({ ...item, posterUrls: cleanPhotoList(item.posterUrls) });
+          const ok = await onApproveProject({
+            ...item,
+            avatarUrl:
+              item.avatarUrl && isSafeHttpUrl(item.avatarUrl) && !failedImages[item.avatarUrl]
+                ? item.avatarUrl
+                : undefined,
+            bannerUrl:
+              item.bannerUrl && isSafeHttpUrl(item.bannerUrl) && !failedImages[item.bannerUrl]
+                ? item.bannerUrl
+                : undefined,
+            posterUrls: cleanPhotoList(item.posterUrls),
+          });
           if (ok) setAddedIds((prev) => ({ ...prev, [item.id]: true }));
         }
       } else if (activeSection === 'fanclubs' && onApproveFanClub) {
@@ -988,8 +959,8 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
         {/* Header */}
         <div className="px-5 py-4 bg-gradient-to-r from-emerald-50 via-teal-50/70 to-sky-50 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800 border-b border-emerald-100 dark:border-slate-700 flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
-              <Radar className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm shrink-0">
+              <Link2 className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -999,6 +970,9 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
                   <Crown className="w-3 h-3" />
                   Owner Only
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                  Free Direct Fetch
                 </span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
@@ -1050,233 +1024,79 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
           })}
         </div>
 
-        {/* Mode Tabs */}
-        <div className="px-5 pt-2.5 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setScanMode('web_scan');
-              setScanError('');
-            }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold rounded-t-xl border-b-2 transition-colors cursor-pointer ${
-              scanMode === 'web_scan'
-                ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400 bg-white dark:bg-slate-800/80'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>Auto-Scan Web</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setScanMode('direct_links');
-              setScanError('');
-            }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold rounded-t-xl border-b-2 transition-colors cursor-pointer ${
-              scanMode === 'direct_links'
-                ? 'border-sky-600 text-sky-700 dark:text-sky-400 bg-white dark:bg-slate-800/80'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            <Link2 className="w-3.5 h-3.5" />
-            <span>
-              {activeSection === 'projects'
-                ? 'Paste X / IG / YT / FB Links'
-                : 'Paste X / IG / FB Post Links'}
-            </span>
-            {parsedSourceUrls.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-sky-600 text-white text-[10px]">
-                {parsedSourceUrls.length}
-              </span>
-            )}
-          </button>
-        </div>
-
-        {/* Controls */}
+        {/* Direct Paste Links Controls */}
         <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 space-y-3">
-          {scanMode === 'web_scan' ? (
-            <>
-              <div className={`grid grid-cols-1 ${activeSection === 'schedules' || activeSection === 'projects' ? 'sm:grid-cols-2' : ''} gap-3`}>
-                {/* Target Artist / Mascot */}
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                    Who to check
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        { id: 'all', label: 'All (Jimmy, Sea & Avocean)' },
-                        { id: 'jimmy', label: '🥑 Jimmy' },
-                        { id: 'sea', label: '🌊 Sea' },
-                        { id: 'avocean', label: '💚 Avocean' },
-                      ] as Array<{ id: FocusMemberOption; label: string }>
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setFocusMember(opt.id)}
-                        disabled={isScanning}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                          focusMember === opt.id
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Section-specific secondary control */}
-                {activeSection === 'schedules' && (
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                      Date range
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setWindowMode('upcoming_60')}
-                        disabled={isScanning}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                          windowMode === 'upcoming_60'
-                            ? 'bg-[#1A3668] dark:bg-sky-600 text-white border-transparent shadow-xs'
-                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        Upcoming 60 Days
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setWindowMode('selected_month')}
-                        disabled={isScanning}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                          windowMode === 'selected_month'
-                            ? 'bg-[#1A3668] dark:bg-sky-600 text-white border-transparent shadow-xs'
-                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        {targetMonthLabel}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {activeSection === 'projects' && (
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                      Category focus
-                    </label>
-                    <select
-                      value={projectCategoryFocus}
-                      onChange={(e) => setProjectCategoryFocus(e.target.value as 'all' | ProjectCategory)}
-                      disabled={isScanning}
-                      className="w-full px-3 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer"
-                    >
-                      <option value="all">All Categories (Shows, MVs, Movies, Brands)</option>
-                      <option value="shows">📺 Shows &amp; Series</option>
-                      <option value="guest_appearances">🎤 Guest Appearances</option>
-                      <option value="movies">🎬 Movies &amp; Films</option>
-                      <option value="music_videos">🎵 Music Videos &amp; OSTs</option>
-                      <option value="owned_brands">👑 Owned Brands</option>
-                      <option value="partner_brands">🤝 Partner Brands</option>
-                    </select>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={customTopic}
-                    onChange={(e) => setCustomTopic(e.target.value)}
-                    maxLength={120}
-                    disabled={isScanning}
-                    placeholder={sectionMeta.keywordPlaceholder}
-                    className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleRunScan}
-                  disabled={isScanning}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold shadow-sm transition-all cursor-pointer active:scale-[0.98] shrink-0"
-                >
-                  {isScanning ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Scanning Web...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4" />
-                      <span>{hasScanned ? 'Scan Again' : sectionMeta.webBtnLabel}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Tip: Newly posted X/Twitter, Instagram, and Facebook announcements often take a few hours to show up in web search. Switch to <strong>Paste Post Links</strong> to extract any fresh link and its photos immediately.
-              </p>
-            </>
-          ) : (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold text-[#1A3668] dark:text-sky-300 flex items-center gap-1.5">
-                  <MessageSquarePlus className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                  <span>
-                    Paste 1 or more {activeSection === 'projects' ? 'X, Instagram, YouTube, or Facebook' : 'X/Twitter, Instagram, or Facebook'} post links (up to 8)
-                  </span>
-                </label>
-                {sourceLinksInput && (
-                  <button
-                    type="button"
-                    onClick={() => setSourceLinksInput('')}
-                    className="text-[11px] font-semibold text-slate-400 hover:text-rose-500 cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-              <textarea
-                value={sourceLinksInput}
-                onChange={(e) => setSourceLinksInput(e.target.value)}
-                rows={3}
-                disabled={isScanning}
-                placeholder={sectionMeta.linksPlaceholder}
-                className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-800 border border-sky-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 resize-none font-mono"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {parsedSourceUrls.length > 0
-                    ? `${parsedSourceUrls.length} valid link${parsedSourceUrls.length === 1 ? '' : 's'} detected — pulls original-language text, connected threads & all photos.`
-                    : 'Supports separate posts at once OR multiple replies from the same thread.'}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-[#1A3668] dark:text-sky-300 flex items-center gap-1.5">
+                <MessageSquarePlus className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                <span>
+                  Paste 1 or more X/Twitter, Instagram, YouTube, or webpage post links (up to 8)
                 </span>
+                {parsedSourceUrls.length > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-sky-600 text-white text-[10px]">
+                    {parsedSourceUrls.length}
+                  </span>
+                )}
+              </label>
+              {sourceLinksInput && (
                 <button
                   type="button"
-                  onClick={handleRunScan}
-                  disabled={isScanning || parsedSourceUrls.length === 0}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold shadow-sm transition-all cursor-pointer active:scale-[0.98] shrink-0"
+                  onClick={() => setSourceLinksInput('')}
+                  className="text-[11px] font-semibold text-slate-400 hover:text-rose-500 cursor-pointer"
                 >
-                  {isScanning ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Extracting Posts &amp; Photos...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4" />
-                      <span>{sectionMeta.linkBtnLabel} &amp; Photos</span>
-                    </>
-                  )}
+                  Clear
                 </button>
-              </div>
+              )}
             </div>
-          )}
+            <textarea
+              value={sourceLinksInput}
+              onChange={(e) => setSourceLinksInput(e.target.value)}
+              rows={3}
+              disabled={isScanning}
+              placeholder={sectionMeta.linksPlaceholder}
+              className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-800 border border-sky-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 resize-none font-mono"
+            />
+            {parsedSourceUrls.length >= 2 && (
+              <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/60 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={combineIntoSingle}
+                  onChange={(e) => setCombineIntoSingle(e.target.checked)}
+                  disabled={isScanning}
+                  className="w-3.5 h-3.5 rounded accent-sky-600 cursor-pointer shrink-0"
+                />
+                <span className="text-[11px] font-semibold text-[#1A3668] dark:text-sky-200">
+                  Combine all {parsedSourceUrls.length} links into 1 {sectionMeta.itemNounSingular} (merges all photos &amp; details even across different accounts/platforms)
+                </span>
+              </label>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {parsedSourceUrls.length > 0
+                  ? `${parsedSourceUrls.length} valid link${parsedSourceUrls.length === 1 ? '' : 's'} detected — same-author posts from the same campaign auto-merge into 1 item with all photos.`
+                  : 'Supports separate posts at once OR multiple posts from the same campaign/thread.'}
+              </span>
+              <button
+                type="button"
+                onClick={handleRunScan}
+                disabled={isScanning || parsedSourceUrls.length === 0}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold shadow-sm transition-all cursor-pointer active:scale-[0.98] shrink-0"
+              >
+                {isScanning ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Extracting Posts &amp; Photos...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    <span>{sectionMeta.linkBtnLabel} &amp; Photos</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
 
           {scanError && (
             <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200">
@@ -1290,32 +1110,26 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {!hasScanned && !isScanning && (
             <div className="text-center py-10 px-4">
-              <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/70 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400 mb-3">
-                {scanMode === 'direct_links' ? <Link2 className="w-6 h-6" /> : <Radar className="w-6 h-6" />}
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200/70 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 mb-3">
+                <Link2 className="w-6 h-6" />
               </div>
               <h3 className="text-sm font-extrabold text-slate-800 dark:text-white">
-                {scanMode === 'direct_links'
-                  ? `Paste any ${activeSection === 'projects' ? 'X, Instagram, YouTube, or Facebook' : 'X/Twitter, Instagram, or Facebook'} link above`
-                  : sectionMeta.emptyReadyTitleWeb}
+                Paste any X/Twitter, Instagram, YouTube, or webpage link above
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1.5 leading-relaxed">
-                {scanMode === 'direct_links'
-                  ? sectionMeta.emptyReadyDescLinks
-                  : sectionMeta.emptyReadyDescWeb}
+                {sectionMeta.emptyReadyDescLinks}
               </p>
             </div>
           )}
 
           {isScanning && (
             <div className="text-center py-12 px-4">
-              <RefreshCw className="w-8 h-8 mx-auto text-emerald-600 dark:text-emerald-400 animate-spin mb-3" />
+              <RefreshCw className="w-8 h-8 mx-auto text-sky-600 dark:text-sky-400 animate-spin mb-3" />
               <p className="text-sm font-bold text-slate-800 dark:text-white">
-                {scanMode === 'direct_links'
-                  ? 'Reading full post/thread text & pulling all attached photos...'
-                  : `Running Thai & English search for ${sectionMeta.label}...`}
+                Reading full post/thread text &amp; pulling all attached photos...
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Preserving original-language details, extracting links &amp; photos, and checking for duplicates.
+                Preserving original-language details, extracting dates/links &amp; photos, and checking for duplicates.
               </p>
             </div>
           )}
@@ -1327,7 +1141,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 <div className="space-y-0.5 flex-1 min-w-[200px]">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-extrabold text-[#1A3668] dark:text-white">
-                      {newItems.length} new {newItems.length === 1 ? sectionMeta.itemNounSingular : sectionMeta.itemNounPlural} found
+                      {newItems.length} new {newItems.length === 1 ? sectionMeta.itemNounSingular : sectionMeta.itemNounPlural} extracted
                     </span>
                     {windowLabel && (
                       <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -1379,22 +1193,14 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 <div className="text-center py-8 px-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 space-y-2.5">
                   <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
                     {duplicateItems.length > 0
-                      ? `Every item found is already in your ${sectionMeta.label}`
+                      ? `Every link extracted is already in your ${sectionMeta.label}`
                       : `No new ${sectionMeta.itemNounPlural} waiting for approval`}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                    Recent X/Twitter, Instagram, and Facebook posts may not be indexed by search yet. Paste the post link(s) directly to pull all text and photos right away.
+                    {duplicateItems.length > 0
+                      ? `Click "Show ${sectionMeta.existingLabel}" above if you still want to review or re-add it.`
+                      : 'Paste another public X/Twitter, Instagram, YouTube, or webpage link above to extract its details and photos.'}
                   </p>
-                  {scanMode !== 'direct_links' && (
-                    <button
-                      type="button"
-                      onClick={() => setScanMode('direct_links')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs cursor-pointer"
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      <span>Paste Post Links Instead</span>
-                    </button>
-                  )}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -1740,10 +1546,12 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
-                                  {(proj.year || proj.releaseDate) && (
+                                  {(proj.releaseDate || proj.year) && (
                                     <span className="inline-flex items-center gap-1 font-semibold">
                                       <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-                                      {proj.releaseDate ? formatDisplayDate(proj.releaseDate) : proj.year}
+                                      {proj.releaseDate
+                                        ? `Release Date: ${formatDisplayDate(proj.releaseDate)}`
+                                        : proj.year}
                                     </span>
                                   )}
                                   {proj.platform && (
@@ -1758,6 +1566,79 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                                   {proj.director && <span>Dir: {proj.director}</span>}
                                   {proj.episodeCount && <span>{proj.episodeCount}</span>}
                                 </div>
+
+                                {((proj.avatarUrl && isSafeHttpUrl(proj.avatarUrl) && !failedImages[proj.avatarUrl]) ||
+                                  (proj.bannerUrl && isSafeHttpUrl(proj.bannerUrl) && !failedImages[proj.bannerUrl])) && (
+                                  <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80">
+                                    {proj.avatarUrl && isSafeHttpUrl(proj.avatarUrl) && !failedImages[proj.avatarUrl] && (
+                                      <div className="flex items-center gap-2">
+                                        <div className="relative group w-11 h-11 rounded-full overflow-hidden border border-slate-200 dark:border-slate-700 bg-white shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => setPreviewPhotoUrl(proj.avatarUrl!)}
+                                            className="w-full h-full block cursor-pointer"
+                                            title="Preview extracted display photo"
+                                          >
+                                            <img
+                                              src={proj.avatarUrl}
+                                              alt={`${proj.title} display photo`}
+                                              referrerPolicy="no-referrer"
+                                              onError={() => setFailedImages((prev) => ({ ...prev, [proj.avatarUrl!]: true }))}
+                                              className="w-full h-full object-cover"
+                                            />
+                                          </button>
+                                          {!isAdded && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleClearProjectBrandImage(proj.id, 'avatarUrl')}
+                                              className="absolute inset-0 bg-slate-900/60 text-white opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer"
+                                              title="Remove display photo"
+                                            >
+                                              <X className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                        <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                          Display Photo
+                                        </span>
+                                      </div>
+                                    )}
+
+                                    {proj.bannerUrl && isSafeHttpUrl(proj.bannerUrl) && !failedImages[proj.bannerUrl] && (
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <div className="relative group w-32 h-11 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => setPreviewPhotoUrl(proj.bannerUrl!)}
+                                            className="w-full h-full block cursor-pointer"
+                                            title="Preview extracted header banner"
+                                          >
+                                            <img
+                                              src={proj.bannerUrl}
+                                              alt={`${proj.title} header banner`}
+                                              referrerPolicy="no-referrer"
+                                              onError={() => setFailedImages((prev) => ({ ...prev, [proj.bannerUrl!]: true }))}
+                                              className="w-full h-full object-cover"
+                                            />
+                                          </button>
+                                          {!isAdded && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleClearProjectBrandImage(proj.id, 'bannerUrl')}
+                                              className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-slate-900/75 hover:bg-rose-600 text-white opacity-85 sm:opacity-0 sm:group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer"
+                                              title="Remove header banner"
+                                            >
+                                              <X className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                        <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                          Profile Header
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
 
                                 {proj.description && (
                                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
@@ -2209,32 +2090,6 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 </div>
               )}
 
-              {/* Verified Grounding Web Sources */}
-              {groundingSources.length > 0 && (
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>Web Sources Checked ({groundingSources.length})</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {groundingSources.map((src, idx) =>
-                      isSafeHttpUrl(src.uri) ? (
-                        <a
-                          key={`${src.uri}-${idx}`}
-                          href={src.uri}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 max-w-[260px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition-colors"
-                          title={src.title}
-                        >
-                          <span className="truncate">{src.title}</span>
-                          <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
-                        </a>
-                      ) : null
-                    )}
-                  </div>
-                </div>
-              )}
             </>
           )}
         </div>

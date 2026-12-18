@@ -58,11 +58,8 @@ export default {
         (request.headers.get('x-forwarded-for') || '').split(',')[0].trim() ||
         'unknown';
       const result = await runOwnerScheduleScan(body, {
-        apiKey: env.GEMINI_API_KEY,
         firebaseConfig: firebaseConfig as FirebaseAppletConfig,
         clientIp,
-        missingKeyHint:
-          'GEMINI_API_KEY is not set in Cloudflare Workers yet. Add GEMINI_API_KEY under Workers & Pages > Settings > Variables and Secrets, or run the scan from your AI Studio app URL.',
       });
       return jsonResponse(result.payload, result.status);
     }

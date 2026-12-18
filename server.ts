@@ -33,14 +33,13 @@ app.post('/api/translate', async (req, res) => {
   return res.status(result.status).json(result.payload);
 });
 
-// Owner-Only Server-side Schedule Scanner using Gemini Google Search Grounding + X/Instagram Hydration
+// Owner-Only Server-side Direct Link Extractor (100% Free — X/Instagram/YouTube/Web Hydration, zero Gemini calls)
 app.post('/api/owner/scan-schedules', async (req, res) => {
   const clientIp =
     (typeof req.headers['x-forwarded-for'] === 'string'
       ? req.headers['x-forwarded-for'].split(',')[0].trim()
       : req.ip) || 'unknown';
   const result = await runOwnerScheduleScan(req.body || {}, {
-    apiKey: process.env.GEMINI_API_KEY,
     firebaseConfig: firebaseAppletConfig,
     clientIp,
   });

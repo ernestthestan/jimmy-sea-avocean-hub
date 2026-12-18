@@ -55,6 +55,7 @@ export type OfficialPlatformKey =
   | 'ticketmelon'
   | 'shopee'
   | 'lazada'
+  | 'line_shopping'
   | 'shop'
   | 'google_calendar'
   | 'google_maps'
@@ -84,7 +85,10 @@ export function resolveOfficialPlatformKey(
     tiktok: 'tiktok',
     facebook: 'facebook',
     line: 'line',
+    'line shopping': 'line_shopping',
+    line_shopping: 'line_shopping',
     line_openchat: 'line_openchat',
+    'line openchat': 'line_openchat',
     whatsapp: 'whatsapp',
     telegram: 'telegram',
     discord: 'discord',
@@ -113,6 +117,8 @@ export function resolveOfficialPlatformKey(
     spotify: 'spotify',
     'apple music': 'apple_music',
     apple_music: 'apple_music',
+    shopee: 'shopee',
+    lazada: 'lazada',
     shop: 'shop',
     google_calendar: 'google_calendar',
     'google calendar': 'google_calendar',
@@ -121,7 +127,11 @@ export function resolveOfficialPlatformKey(
     apple_calendar: 'apple_calendar',
     'apple calendar': 'apple_calendar'
   };
-  if (p && exactMap[p]) return exactMap[p];
+  const isGenericPlatformKey = p === 'shop' || p === 'web' || p === 'website';
+  const isLineWithShoppingUrl = p === 'line' && u.includes('shop.line.me');
+  if (p && exactMap[p] && !isGenericPlatformKey && !isLineWithShoppingUrl) {
+    return exactMap[p];
+  }
 
   // URL-based detection (most accurate when user pasted a link)
   if (u) {
@@ -132,6 +142,7 @@ export function resolveOfficialPlatformKey(
     if (u.includes('instagram.com') || u.includes('instagr.am')) return 'instagram';
     if (u.includes('tiktok.com')) return 'tiktok';
     if (u.includes('facebook.com') || u.includes('fb.watch') || u.includes('fb.com')) return 'facebook';
+    if (u.includes('shop.line.me')) return 'line_shopping';
     if (u.includes('openchat') && u.includes('line.me')) return 'line_openchat';
     if (u.includes('line.me') || u.includes('lin.ee')) return 'line';
     if (u.includes('wa.me') || u.includes('whatsapp.com')) return 'whatsapp';
@@ -164,6 +175,8 @@ export function resolveOfficialPlatformKey(
     if (u.includes('maps.google.com') || u.includes('google.com/maps') || u.includes('maps.app.goo.gl') || u.includes('goo.gl/maps')) return 'google_maps';
   }
 
+  if (p && exactMap[p]) return exactMap[p];
+
   // Keyword detection from platform / label string
   if (p) {
     if (p.includes('youtube')) return 'youtube';
@@ -171,6 +184,7 @@ export function resolveOfficialPlatformKey(
     if (p.includes('instagram') || p === 'ig') return 'instagram';
     if (p.includes('tiktok')) return 'tiktok';
     if (p.includes('facebook') || p.includes('fb')) return 'facebook';
+    if (p.includes('line shopping') || p.includes('lineshopping')) return 'line_shopping';
     if (p.includes('openchat')) return 'line_openchat';
     if (p.includes('line')) return 'line';
     if (p.includes('whatsapp')) return 'whatsapp';
@@ -341,6 +355,33 @@ export const SocialPlatformIcon: React.FC<SocialPlatformIconProps> = ({
             strokeWidth="1.35"
             strokeLinecap="round"
           />
+        </svg>
+      );
+
+    case 'line_shopping':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <rect width="24" height="24" rx="6" fill="#06C755" />
+          <path
+            d="M9 8.4a3 3 0 0 1 6 0"
+            fill="none"
+            stroke="#ffffff"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+          <rect x="6.2" y="8.4" width="11.6" height="10.2" rx="2.2" fill="#ffffff" />
+          <text
+            x="12"
+            y="14.9"
+            textAnchor="middle"
+            fill="#06C755"
+            fontSize="4.6"
+            fontWeight="900"
+            fontFamily="Arial, Helvetica, sans-serif"
+            letterSpacing="-0.2"
+          >
+            LINE
+          </text>
         </svg>
       );
 
