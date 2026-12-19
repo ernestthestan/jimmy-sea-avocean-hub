@@ -76,7 +76,7 @@ export const HashtagsDisplayCard: React.FC<HashtagsDisplayCardProps> = ({
       </div>
 
       <div className="bg-slate-50/90 dark:bg-slate-800/90 rounded-[22px] p-3.5 sm:p-4 shadow-2xs border border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
-        <div className="flex flex-wrap gap-2 items-center">
+        <div className="flex flex-wrap gap-2 items-center" data-no-translate="true">
           {tagList.map((tag, tIdx) => {
             const cleanTag = tag.startsWith('#') ? tag : `#${tag}`;
             const isCopied = copiedSingleTag === cleanTag;

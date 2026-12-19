@@ -391,38 +391,8 @@ export const AppreciationWall: React.FC<AppreciationWallProps> = ({
           )}
         </div>
 
-        {/* Right Controls: Translate To & Sort */}
+        {/* Right Controls: Sort */}
         <div className="flex items-center gap-3 flex-wrap">
-          {/* Target Language Dropdown */}
-          <div className="flex items-center gap-1.5">
-            <span className="font-bold text-slate-400 hidden sm:inline flex items-center gap-1 text-[11px]">
-              <Languages className="w-3.5 h-3.5 text-purple-500" />
-              <span>Translate:</span>
-            </span>
-            <div className="relative inline-flex items-center">
-              <select
-                value={preferredLang}
-                onChange={(e) => {
-                  const newLang = e.target.value;
-                  setPreferredLang(newLang);
-                  try {
-                    localStorage.setItem('avocean_preferred_trans_lang', newLang);
-                  } catch {}
-                  const langObj = TRANSLATION_LANGUAGES.find((l) => l.code === newLang);
-                  showToast(`Default translation set to ${langObj?.flag || ''} ${langObj?.name || newLang}`);
-                }}
-                className="text-xs font-bold pl-2.5 pr-6 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#1A3668] dark:text-white border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-rose-400 appearance-none"
-                title="Choose default language for translating appreciation notes"
-              >
-                {TRANSLATION_LANGUAGES.map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.flag} {lang.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
-            </div>
-          </div>
 
           {/* Sort */}
           <div className="flex items-center gap-2">
@@ -544,110 +514,28 @@ export const AppreciationWall: React.FC<AppreciationWallProps> = ({
                       “
                     </span>
                     <p className="text-xs sm:text-[13px] text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap font-medium pt-1">
-                      {displayText}
+                      {msg.message}
                     </p>
-
-                    {/* Translated Status Pill & Quick Toggle */}
-                    {isShowingTranslated && (
-                      <div className="mt-2.5 pt-2 border-t border-purple-200/50 dark:border-purple-800/40 flex items-center justify-between text-[10.5px] text-purple-700 dark:text-purple-300 font-bold">
-                        <span className="flex items-center gap-1">
-                          <Sparkles className="w-3 h-3 text-purple-500" />
-                          <span>Translated to {targetLangObj?.flag} {targetLangObj?.name}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleTranslationView(msg.id)}
-                          className="text-purple-600 dark:text-purple-400 hover:underline cursor-pointer font-bold"
-                          title="View note in original language"
-                        >
-                          View Original
-                        </button>
-                      </div>
-                    )}
                   </div>
 
-                  {/* Note Translation Action Bar */}
-                  <div className="flex items-center justify-between gap-1.5 pt-0.5 text-xs flex-wrap">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {/* Language Dropdown for this note */}
-                      <div className="relative inline-flex items-center">
-                        <select
-                          value={targetLang}
-                          onChange={(e) => {
-                            const newLang = e.target.value;
-                            setCardTargetLangs((prev) => ({ ...prev, [msg.id]: newLang }));
-                            if (activeTranslationViews[msg.id]) {
-                              handleTranslateMessage(msg, newLang);
-                            }
-                          }}
-                          className="text-[11px] font-bold pl-2 pr-5 py-1 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none appearance-none"
-                          title="Select target language for translation"
-                        >
-                          {TRANSLATION_LANGUAGES.map((l) => (
-                            <option key={l.code} value={l.code}>
-                              {l.flag} {l.name}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown className="w-2.5 h-2.5 text-slate-400 absolute right-1.5 pointer-events-none" />
-                      </div>
-
-                      {/* Translate / Toggle Button */}
-                      {cachedTranslation ? (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleTranslationView(msg.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 transition-colors cursor-pointer"
-                            title={isShowingTranslated ? "Show original native text" : `Show ${targetLangObj?.name} translation`}
-                          >
-                            <Languages className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                            <span>{isShowingTranslated ? 'Show Original' : 'Show Translation'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleTranslateMessage(msg, targetLang, true)}
-                            disabled={isTranslating}
-                            className="p-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-purple-600 border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-50"
-                            title="Re-translate note"
-                          >
-                            <RotateCcw className={`w-3 h-3 ${isTranslating ? 'animate-spin text-purple-600' : ''}`} />
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleTranslateMessage(msg, targetLang)}
-                          disabled={isTranslating}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold bg-gradient-to-r from-purple-600 to-rose-500 hover:opacity-95 text-white shadow-2xs transition-all cursor-pointer disabled:opacity-50 active:scale-95"
-                          title={`Translate this note to ${targetLangObj?.name || 'chosen language'}`}
-                        >
-                          {isTranslating ? (
-                            <>
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                              <span>Translating...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Languages className="w-3 h-3" />
-                              <span>Translate</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Copy note text button */}
+                  {/* Copy Note Action */}
+                  <div className="flex items-center justify-end pt-0.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => handleCopyNote(msg.id, displayText)}
-                      className="p-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer transition-colors"
+                      onClick={() => handleCopyNote(msg.id, msg.message)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer transition-colors text-[11px] font-bold"
                       title="Copy note text to clipboard"
                     >
                       {copiedMsgId === msg.id ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                          <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                        </>
                       ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy</span>
+                        </>
                       )}
                     </button>
                   </div>

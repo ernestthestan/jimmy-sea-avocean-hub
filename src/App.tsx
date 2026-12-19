@@ -150,6 +150,24 @@ import { OfficialHashtagPicker } from './components/OfficialHashtagPicker';
 import { HashtagsDisplayCard } from './components/HashtagsDisplayCard';
 import { SocialPlatformIcon, resolveOfficialPlatformKey } from './components/SocialPlatformIcon';
 import { FreezeWhileModalOpen, useModalPerformanceLock } from './components/FreezeWhileModalOpen';
+import { PageLanguageSwitcher } from './components/PageLanguageSwitcher';
+import {
+  WholePageTranslatorEngine,
+  getSavedSiteLanguage,
+  saveSiteLanguage,
+  type SiteLanguageCode
+} from './lib/wholePageTranslator';
+import {
+  formatOrdinal,
+  isEffectiveRecurringYearly,
+  getEffectiveRecurrenceType,
+  inferRecurringOriginYear,
+  resolveDynamicRecurringDisplay,
+  addDaysToDateKey,
+  replaceEpisodeNumberInText,
+  IWASY_AUTO_ID_PREFIX,
+  mergeAutoSeriesEpisodes
+} from './lib/autoScheduleUtils';
 
 // --- Type Definitions ---
 export type UserRole = 'visitor' | 'admin' | 'owner';
@@ -215,6 +233,7 @@ export interface ScheduleEvent {
   isAllDay?: boolean; // All-day event flag
   isRecurringYearly?: boolean; // Repeats every year on the same month & day
   recurrenceType?: RecurrenceType; // 'birthday' (gold border + cake) | 'anniversary' (red border + hearts) | 'yearly'
+  originYear?: number; // Optional birth year / start year so ages & anniversary counts auto-update every year
   time?: string;
   endTime?: string; // Optional end time HH:mm
   timezone?: string;
@@ -305,6 +324,7 @@ export interface AppSettings {
   adminPin: string; // Helper passcode: can only add and edit calendar events
   timeFormat?: '12h' | '24h';
   members: Member[];
+  dismissedAutoEventIds?: string[]; // Auto-scheduled series episodes explicitly removed by Owner
 }
 
 export interface BannerPreset {
@@ -952,7 +972,7 @@ const getEffectiveEventDateRange = (
   referenceDateStr: string,
   contextYear?: number
 ): { date: string; endDate?: string } => {
-  if (!ev.isRecurringYearly) {
+  if (!isEffectiveRecurringYearly(ev)) {
     return { date: ev.date, endDate: ev.endDate };
   }
   const effectiveStart =
@@ -2371,6 +2391,39 @@ export default function App() {
   const [listViewFilter, setListViewFilter] = useState<'upcoming' | 'past' | 'all'>('upcoming');
   const [selectedDayActiveEventId, setSelectedDayActiveEventId] = useState<string | null>(null);
 
+  // --- Global Whole-Page Language Translation (Persists across all tabs & reloads) ---
+  const [siteLanguage, setSiteLanguage] = useState<SiteLanguageCode>(() => getSavedSiteLanguage());
+  const [isPageTranslating, setIsPageTranslating] = useState<boolean>(false);
+  const pageTranslatorRef = useRef<WholePageTranslatorEngine | null>(null);
+
+  useEffect(() => {
+    const engine = new WholePageTranslatorEngine((busy) => {
+      setIsPageTranslating(busy);
+    });
+    pageTranslatorRef.current = engine;
+    engine.start();
+    const initialLang = getSavedSiteLanguage();
+    if (initialLang !== 'original') {
+      engine.setLanguage(initialLang);
+    }
+    return () => {
+      engine.stop();
+      pageTranslatorRef.current = null;
+    };
+  }, []);
+
+  const handleSelectSiteLanguage = (nextLang: SiteLanguageCode) => {
+    setSiteLanguage(nextLang);
+    saveSiteLanguage(nextLang);
+    pageTranslatorRef.current?.setLanguage(nextLang);
+    if (nextLang === 'original') {
+      showToast('Restored original language');
+    } else {
+      const langObj = TRANSLATION_LANGUAGES.find((l) => l.code === nextLang);
+      showToast(`Translating page to ${langObj ? `${langObj.flag} ${langObj.name}` : nextLang}...`);
+    }
+  };
+
   // --- Fan Clubs Directory & Food Support State (Pure Cloud Firestore) ---
   const [fanClubs, setFanClubs] = useState<FanClub[]>([]);
   const [foodProjects, setFoodProjects] = useState<FoodSupportProject[]>([]);
@@ -2534,6 +2587,34 @@ export default function App() {
   const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
   const [scheduleScannerModalOpen, setScheduleScannerModalOpen] = useState<boolean>(false);
   const [showPurchasingTimelines, setShowPurchasingTimelines] = useState<boolean>(true);
+  const [showCalendarEvents, setShowCalendarEvents] = useState<boolean>(true);
+  const [showCalendarPurchasing, setShowCalendarPurchasing] = useState<boolean>(true);
+  const [purchasingPhaseFilters, setPurchasingPhaseFilters] = useState<
+    Array<'active' | 'upcoming' | 'ending_soon' | 'sold_out' | 'winner'>
+  >([]);
+  const togglePurchasingPhaseFilter = (
+    key: 'active' | 'upcoming' | 'ending_soon' | 'sold_out' | 'winner'
+  ) => {
+    setPurchasingPhaseFilters((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+  const handleToggleCalendarEvents = () => {
+    if (showCalendarEvents && !showCalendarPurchasing) {
+      setShowCalendarEvents(false);
+      setShowCalendarPurchasing(true);
+    } else {
+      setShowCalendarEvents((prev) => !prev);
+    }
+  };
+  const handleToggleCalendarPurchasing = () => {
+    if (showCalendarPurchasing && !showCalendarEvents) {
+      setShowCalendarPurchasing(false);
+      setShowCalendarEvents(true);
+    } else {
+      setShowCalendarPurchasing((prev) => !prev);
+    }
+  };
   const [scannerInitialSection, setScannerInitialSection] = useState<ScannerTargetSection>('schedules');
   const openOwnerScanner = (section: ScannerTargetSection = 'schedules') => {
     setScannerInitialSection(section);
@@ -3288,6 +3369,11 @@ export default function App() {
   const [formIsAllDay, setFormIsAllDay] = useState<boolean>(false);
   const [formIsRecurringYearly, setFormIsRecurringYearly] = useState<boolean>(false);
   const [formRecurrenceType, setFormRecurrenceType] = useState<RecurrenceType>('birthday');
+  const [formOriginYear, setFormOriginYear] = useState<string>('');
+  const [formGenerateWeeklySeries, setFormGenerateWeeklySeries] = useState<boolean>(false);
+  const [formWeeklyStartEp, setFormWeeklyStartEp] = useState<number>(1);
+  const [formWeeklyTotalEps, setFormWeeklyTotalEps] = useState<number>(10);
+  const [formWeeklyIntervalDays, setFormWeeklyIntervalDays] = useState<number>(7);
   const [formTime, setFormTime] = useState<string>(() => (is12Hour ? '6:00 PM' : '18:00'));
   const [formEndTime, setFormEndTime] = useState<string>('');
   const [formTimezone, setFormTimezone] = useState<string>('BKK');
@@ -4098,11 +4184,15 @@ export default function App() {
     return matchingWeek ? [matchingWeek] : [calendarDays[0]];
   }, [calendarDays, showWeekOnly, selectedDateStr]);
 
+  const allCalendarEvents = useMemo(() => {
+    return mergeAutoSeriesEpisodes(events, settings.dismissedAutoEventIds);
+  }, [events, settings.dismissedAutoEventIds]);
+
   const filteredEvents = useMemo(() => {
-    return events.filter((ev) =>
+    return allCalendarEvents.filter((ev) =>
       (ev.members || []).some((mId) => activeMemberIds.includes(mId))
     );
-  }, [events, activeMemberIds]);
+  }, [allCalendarEvents, activeMemberIds]);
 
   // Fast per-month event counts for the open Month/Year dropdown picker
   const monthPickerEventCounts = useMemo(() => {
@@ -4110,7 +4200,7 @@ export default function App() {
     if (!monthPickerOpen) return counts;
     const yearPrefix = `${monthPickerYear}-`;
     filteredEvents.forEach((ev) => {
-      if (ev.isRecurringYearly) {
+      if (isEffectiveRecurringYearly(ev)) {
         const m = parseDateKey(ev.date).getMonth();
         if (m >= 0 && m < 12) counts[m] += 1;
         return;
@@ -4144,7 +4234,7 @@ export default function App() {
     );
 
     filteredEvents.forEach((ev) => {
-      const dates = ev.isRecurringYearly
+      const dates = isEffectiveRecurringYearly(ev)
         ? yearsToProject.flatMap((yr) => getRecurringDateRangeForYear(ev, yr))
         : getDateRangeKeys(ev.date, ev.endDate);
       dates.forEach((dateKey) => {
@@ -4156,8 +4246,10 @@ export default function App() {
     });
     Object.keys(map).forEach((k) => {
       map[k].sort((a, b) => {
-        if (a.isRecurringYearly && !b.isRecurringYearly) return -1;
-        if (!a.isRecurringYearly && b.isRecurringYearly) return 1;
+        const aRec = isEffectiveRecurringYearly(a);
+        const bRec = isEffectiveRecurringYearly(b);
+        if (aRec && !bRec) return -1;
+        if (!aRec && bRec) return 1;
         if (a.isAllDay && !b.isAllDay) return -1;
         if (!a.isAllDay && b.isAllDay) return 1;
         return (a.time || '').localeCompare(b.time || '');
@@ -4270,8 +4362,6 @@ export default function App() {
     });
   }, [filteredEvents, currentMonthDate, todayDateStr, nowMs]);
 
-  const selectedDayPurchasingEvents = purchasingByDate[selectedDateStr]?.active || [];
-
   // Map winner announcement dates across the calendar (e.g., Dec 25 reveal for a Jan 9 event)
   const winnerAnnouncementsByDate = useMemo(() => {
     const map: Record<string, ScheduleEvent[]> = {};
@@ -4289,15 +4379,91 @@ export default function App() {
     return map;
   }, [filteredEvents]);
 
-  const selectedDayWinnerEvents = (winnerAnnouncementsByDate[selectedDateStr] || []).filter(
-    (ev) => ev.date !== selectedDateStr
-  );
+  // Winner announcements occurring in the currently displayed calendar month
+  const monthWinnerAnnouncements = useMemo(() => {
+    const year = currentMonthDate.getFullYear();
+    const month = currentMonthDate.getMonth();
+    const monthStartKey = toDateKey(year, month, 1);
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const monthEndKey = toDateKey(year, month, daysInMonth);
+
+    return filteredEvents
+      .filter((ev) => {
+        if (!ev.hasWinnerAnnouncement && !ev.winnerAnnouncementDate) return false;
+        const d = ev.winnerAnnouncementDate || '';
+        return Boolean(d && d >= monthStartKey && d <= monthEndKey);
+      })
+      .sort((a, b) =>
+        (a.winnerAnnouncementDate || '').localeCompare(b.winnerAnnouncementDate || '') ||
+        a.title.localeCompare(b.title)
+      );
+  }, [filteredEvents, currentMonthDate]);
+
+  const hasPurchasingPhaseFilter = purchasingPhaseFilters.length > 0;
+  const isWinnerFilterSelected = purchasingPhaseFilters.includes('winner');
+  const showWinnerIndicators = !hasPurchasingPhaseFilter || isWinnerFilterSelected;
+
+  const matchesPurchasingPhaseFilter = (ev: ScheduleEvent): boolean => {
+    if (!hasPurchasingPhaseFilter) return true;
+    const ph = getPurchasingTimelinePhase(ev);
+    if (ph === 'closed') return false;
+    return purchasingPhaseFilters.includes(ph);
+  };
+
+  const filteredPurchasingByDate = useMemo(() => {
+    if (!hasPurchasingPhaseFilter) return purchasingByDate;
+    const map: Record<
+      string,
+      { starts: ScheduleEvent[]; ends: ScheduleEvent[]; active: ScheduleEvent[] }
+    > = {};
+    Object.entries(purchasingByDate).forEach(([dateKey, entry]) => {
+      const starts = entry.starts.filter(matchesPurchasingPhaseFilter);
+      const ends = entry.ends.filter(matchesPurchasingPhaseFilter);
+      const active = entry.active.filter(matchesPurchasingPhaseFilter);
+      if (starts.length > 0 || ends.length > 0 || active.length > 0) {
+        map[dateKey] = { starts, ends, active };
+      }
+    });
+    return map;
+  }, [purchasingByDate, purchasingPhaseFilters, todayDateStr, nowMs]);
+
+  const filteredMonthPurchasingPeriods = useMemo(() => {
+    if (!hasPurchasingPhaseFilter) return monthPurchasingPeriods;
+    return monthPurchasingPeriods.filter(matchesPurchasingPhaseFilter);
+  }, [monthPurchasingPeriods, purchasingPhaseFilters, todayDateStr, nowMs]);
+
+  const purchasingFilterCounts = useMemo(() => {
+    const counts = {
+      active: 0,
+      upcoming: 0,
+      ending_soon: 0,
+      sold_out: 0,
+      winner: monthWinnerAnnouncements.length
+    };
+    monthPurchasingPeriods.forEach((ev) => {
+      const ph = getPurchasingTimelinePhase(ev);
+      if (ph === 'active') counts.active += 1;
+      else if (ph === 'upcoming') counts.upcoming += 1;
+      else if (ph === 'ending_soon') counts.ending_soon += 1;
+      else if (ph === 'sold_out') counts.sold_out += 1;
+    });
+    return counts;
+  }, [monthPurchasingPeriods, monthWinnerAnnouncements, todayDateStr, nowMs]);
+
+  const selectedDayPurchasingEvents = filteredPurchasingByDate[selectedDateStr]?.active || [];
+
+  const selectedDayWinnerEvents = showWinnerIndicators
+    ? (winnerAnnouncementsByDate[selectedDateStr] || []).filter(
+        (ev) => ev.date !== selectedDateStr || isWinnerFilterSelected
+      )
+    : [];
 
   const jumpToEventOnCalendar = (ev: ScheduleEvent) => {
-    const targetDateStr = ev.isRecurringYearly
+    const targetDateStr = isEffectiveRecurringYearly(ev)
       ? getNextRecurringDateKey(ev.date, todayDateStr)
       : ev.date;
     const dt = parseDateKey(targetDateStr);
+    setShowCalendarEvents(true);
     setCurrentMonthDate(new Date(dt.getFullYear(), dt.getMonth(), 1));
     setSelectedDateStr(targetDateStr);
     setSelectedDayActiveEventId(ev.id);
@@ -4334,6 +4500,11 @@ export default function App() {
     setFormIsAllDay(false);
     setFormIsRecurringYearly(false);
     setFormRecurrenceType('birthday');
+    setFormOriginYear('');
+    setFormGenerateWeeklySeries(false);
+    setFormWeeklyStartEp(1);
+    setFormWeeklyTotalEps(10);
+    setFormWeeklyIntervalDays(7);
     setFormTime(is12Hour ? '6:00 PM' : '18:00');
     setFormEndTime('');
     setTimeAdjusterTarget('start');
@@ -4927,8 +5098,14 @@ export default function App() {
 
     const isAllDay = Boolean(ev.isAllDay || ev.time?.toLowerCase() === 'all day');
     setFormIsAllDay(isAllDay);
-    setFormIsRecurringYearly(Boolean(ev.isRecurringYearly));
-    setFormRecurrenceType(ev.recurrenceType || 'birthday');
+    setFormIsRecurringYearly(isEffectiveRecurringYearly(ev));
+    setFormRecurrenceType(getEffectiveRecurrenceType(ev));
+    const inferredOrigin = inferRecurringOriginYear(ev);
+    setFormOriginYear(inferredOrigin ? String(inferredOrigin) : '');
+    setFormGenerateWeeklySeries(false);
+    setFormWeeklyStartEp(1);
+    setFormWeeklyTotalEps(10);
+    setFormWeeklyIntervalDays(7);
 
     let parsedTime = ev.time || '';
     let parsedTz = ev.timezone || '';
@@ -5126,6 +5303,16 @@ export default function App() {
 
       const primaryPoster = compressedPostersList[0] || '';
 
+      const parsedOriginYearNum = Number(formOriginYear.trim());
+      const resolvedOriginYear =
+        formIsRecurringYearly &&
+        formOriginYear.trim() !== '' &&
+        Number.isInteger(parsedOriginYearNum) &&
+        parsedOriginYearNum >= 1900 &&
+        parsedOriginYearNum <= 2100
+          ? parsedOriginYearNum
+          : undefined;
+
       const newEvent: ScheduleEvent = {
         id: editingEvent ? editingEvent.id : `ev-${Date.now()}`,
         title: formTitle.trim(),
@@ -5134,6 +5321,7 @@ export default function App() {
         isAllDay: formIsAllDay,
         isRecurringYearly: formIsRecurringYearly,
         recurrenceType: formIsRecurringYearly ? formRecurrenceType : undefined,
+        originYear: resolvedOriginYear,
         time: formIsAllDay ? 'All Day' : formTime.trim(),
         endTime: formIsAllDay ? undefined : (formEndTime.trim() ? formEndTime.trim() : undefined),
         timezone: formIsAllDay ? undefined : resolvedTimezone,
@@ -5231,28 +5419,128 @@ export default function App() {
         winnerAnnouncementMedias: formHasWinnerAnnouncement && finalWinnerMediasList.length > 0 ? finalWinnerMediasList : undefined
       };
 
-      // 1. Await Firestore save to guarantee it is safely committed to cloud
-      await saveEventToFirestore(newEvent);
+      const shouldGenerateSeries =
+        !editingEvent &&
+        !formIsRecurringYearly &&
+        formGenerateWeeklySeries &&
+        formWeeklyTotalEps > 1;
 
-      // 2. Invalidate translation cache for this event so updated links and descriptions are never stale
+      const eventsToSave: ScheduleEvent[] = [];
+      if (shouldGenerateSeries) {
+        const count = Math.min(24, Math.max(2, Math.trunc(formWeeklyTotalEps)));
+        const startEp = Math.max(1, Math.trunc(formWeeklyStartEp));
+        const stepDays = Math.min(31, Math.max(1, Math.trunc(formWeeklyIntervalDays)));
+        const baseTimestamp = Date.now();
+        for (let idx = 0; idx < count; idx++) {
+          const epNum = startEp + idx;
+          const isFinalEp = idx === count - 1;
+          const epDate = addDaysToDateKey(formDate, idx * stepDays);
+          const epEndDate = resolvedEndDate
+            ? addDaysToDateKey(resolvedEndDate, idx * stepDays)
+            : undefined;
+          const epTitle =
+            idx === 0
+              ? newEvent.title
+              : replaceEpisodeNumberInText(newEvent.title, startEp, epNum, {
+                  isFinal: isFinalEp,
+                  appendIfMissing: true
+                });
+          const epHashtags =
+            idx === 0
+              ? newEvent.hashtags
+              : newEvent.hashtags
+                ? replaceEpisodeNumberInText(newEvent.hashtags, startEp, epNum)
+                : '';
+          const epDescription =
+            idx === 0
+              ? newEvent.description
+              : newEvent.description
+                ? replaceEpisodeNumberInText(newEvent.description, startEp, epNum)
+                : '';
+
+          eventsToSave.push(
+            idx === 0
+              ? newEvent
+              : {
+                  ...newEvent,
+                  id: `ev-${baseTimestamp}-ep-${epNum}`,
+                  title: epTitle,
+                  date: epDate,
+                  endDate: epEndDate,
+                  hashtags: epHashtags,
+                  description: epDescription,
+                  hasRegistration: false,
+                  registrationStartDate: undefined,
+                  registrationStartTime: undefined,
+                  registrationEndDate: undefined,
+                  registrationEndTime: undefined,
+                  registrationTimezone: undefined,
+                  registrationUrl: undefined,
+                  registrationNotes: undefined,
+                  registrationMedias: undefined,
+                  hasPurchasingPeriod: false,
+                  purchasingStartDate: undefined,
+                  purchasingStartTime: undefined,
+                  purchasingEndDate: undefined,
+                  purchasingEndTime: undefined,
+                  purchasingTimezone: undefined,
+                  purchasingUrl: '',
+                  purchasingLinks: [],
+                  purchasingNotes: undefined,
+                  purchasingMedias: undefined,
+                  hasWinnerAnnouncement: false,
+                  winnerAnnouncementDate: undefined,
+                  winnerAnnouncementTime: undefined,
+                  winnerAnnouncementTimezone: undefined,
+                  winnerAnnouncementUrl: undefined,
+                  winnerAnnouncementNotes: undefined,
+                  winnerAnnouncementMedias: undefined
+                }
+          );
+        }
+      } else {
+        eventsToSave.push(newEvent);
+      }
+
+      // 1. Await Firestore save(s) to guarantee they are safely committed to cloud
+      for (const evToSave of eventsToSave) {
+        await saveEventToFirestore(evToSave);
+      }
+
+      // 2. Invalidate translation cache for saved event(s) so updated links and descriptions are never stale
       setTranslationsCache((prev) => {
-        if (!prev[newEvent.id]) return prev;
+        let changed = false;
         const next = { ...prev };
-        delete next[newEvent.id];
+        for (const evSaved of eventsToSave) {
+          if (next[evSaved.id]) {
+            delete next[evSaved.id];
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
         try {
           localStorage.setItem('avocean_translations_cache_v3', JSON.stringify(next));
         } catch {}
         return next;
       });
-      // Reset translation toggle to show the newly updated original text
-      setActiveTranslationViews((prev) => ({ ...prev, [newEvent.id]: false }));
+      setActiveTranslationViews((prev) => {
+        const next = { ...prev };
+        for (const evSaved of eventsToSave) {
+          next[evSaved.id] = false;
+        }
+        return next;
+      });
 
       // 3. Update React state
       setEvents((prev) => {
-        const exists = prev.some((item) => item.id === newEvent.id);
-        return exists
-          ? prev.map((item) => (item.id === newEvent.id ? newEvent : item))
-          : [...prev, newEvent];
+        let next = [...prev];
+        for (const evSaved of eventsToSave) {
+          const exists = next.some((item) => item.id === evSaved.id);
+          next = exists
+            ? next.map((item) => (item.id === evSaved.id ? evSaved : item))
+            : [...next, evSaved];
+        }
+        return next;
       });
 
       if (detailEvent && detailEvent.id === newEvent.id) {
@@ -5264,10 +5552,13 @@ export default function App() {
         userEmail: currentUserEmail,
         role: userRole === 'owner' ? 'owner' : 'admin',
         actionType: editingEvent ? 'edit_event' : 'create_event',
-        details: `${editingEvent ? 'Updated' : 'Added'} event "${newEvent.title}" (${newEvent.date}${newEvent.time ? ` at ${newEvent.time}` : ''})`
+        details:
+          eventsToSave.length > 1
+            ? `Added ${eventsToSave.length} weekly episodes starting "${newEvent.title}" (${eventsToSave[0].date} – ${eventsToSave[eventsToSave.length - 1].date})`
+            : `${editingEvent ? 'Updated' : 'Added'} event "${newEvent.title}" (${newEvent.date}${newEvent.time ? ` at ${newEvent.time}` : ''})`
       }).catch(() => {});
 
-      const landingDateStr = newEvent.isRecurringYearly
+      const landingDateStr = isEffectiveRecurringYearly(newEvent)
         ? projectDateKeyToYear(formDate, currentMonthDate.getFullYear())
         : formDate;
       setSelectedDateStr(landingDateStr);
@@ -5276,9 +5567,11 @@ export default function App() {
       setCurrentMonthDate(new Date(dt.getFullYear(), dt.getMonth(), 1));
       setEventModalOpen(false);
       showToast(
-        editingEvent
-          ? 'Event updated and synced to Cloud Firestore across all devices!'
-          : 'Event added to Cloud Firestore and synced across all devices!'
+        eventsToSave.length > 1
+          ? `Added ${eventsToSave.length} weekly episodes (${eventsToSave[0].date} to ${eventsToSave[eventsToSave.length - 1].date}) to Cloud Firestore!`
+          : editingEvent
+            ? 'Event updated and synced to Cloud Firestore across all devices!'
+            : 'Event added to Cloud Firestore and synced across all devices!'
       );
     } catch (err: any) {
       console.error('Could not save event to Firestore:', err);
@@ -5298,9 +5591,26 @@ export default function App() {
       }
       return;
     }
-    const targetEv = events.find((ev) => ev.id === eventId);
+    const targetEv =
+      events.find((ev) => ev.id === eventId) ||
+      allCalendarEvents.find((ev) => ev.id === eventId);
     const updated = events.filter((ev) => ev.id !== eventId);
     setEvents(updated);
+
+    // If Owner deletes an auto-scheduled series episode, persist its ID in settings so it stays removed
+    if (eventId.startsWith(IWASY_AUTO_ID_PREFIX)) {
+      const currentDismissed = settings.dismissedAutoEventIds || [];
+      if (!currentDismissed.includes(eventId)) {
+        const nextSettings: AppSettings = {
+          ...settings,
+          dismissedAutoEventIds: [...currentDismissed, eventId]
+        };
+        setSettings(nextSettings);
+        saveSettingsToFirestore(nextSettings).catch((err) => {
+          console.warn('Could not save dismissed auto-event ID to Firestore:', err);
+        });
+      }
+    }
 
     // Record Audit Log
     recordAuditLog({
@@ -6261,7 +6571,7 @@ export default function App() {
     let upcoming = 0;
     let past = 0;
     filteredEvents.forEach((ev) => {
-      const isPast = !ev.isRecurringYearly && (ev.endDate || ev.date) < todayDateStr;
+      const isPast = !isEffectiveRecurringYearly(ev) && (ev.endDate || ev.date) < todayDateStr;
       if (isPast) past++;
       else upcoming++;
     });
@@ -6275,11 +6585,13 @@ export default function App() {
   const listViewEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const getSortDate = (ev: ScheduleEvent) =>
-      ev.isRecurringYearly ? getNextRecurringDateKey(ev.date, todayDateStr) : ev.date;
+      isEffectiveRecurringYearly(ev) ? getNextRecurringDateKey(ev.date, todayDateStr) : ev.date;
 
     return [...filteredEvents]
       .filter((ev) => {
-        const isPast = !ev.isRecurringYearly && (ev.endDate || ev.date) < todayDateStr;
+        const recurring = isEffectiveRecurringYearly(ev);
+        const recType = getEffectiveRecurrenceType(ev);
+        const isPast = !recurring && (ev.endDate || ev.date) < todayDateStr;
         if (listViewFilter === 'upcoming' && isPast) return false;
         if (listViewFilter === 'past' && !isPast) return false;
 
@@ -6291,9 +6603,9 @@ export default function App() {
           (ev.description && ev.description.toLowerCase().includes(q)) ||
           (ev.hashtags && ev.hashtags.toLowerCase().includes(q)) ||
           (ev.category && ev.category.toLowerCase().includes(q)) ||
-          (ev.isRecurringYearly &&
+          (recurring &&
             ('recurring yearly annual'.includes(q) ||
-              (ev.recurrenceType && ev.recurrenceType.toLowerCase().includes(q)))) ||
+              recType.toLowerCase().includes(q))) ||
           ev.date.includes(q)
         );
       })
@@ -6351,8 +6663,10 @@ export default function App() {
     const winnerInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs);
     const allPosters = getEventPosters(ev);
     const effectiveRange = getEffectiveEventDateRange(ev, todayDateStr, contextYear);
-    const isBirthdayCard = Boolean(ev.isRecurringYearly && ev.recurrenceType === 'birthday');
-    const isAnniversaryCard = Boolean(ev.isRecurringYearly && ev.recurrenceType === 'anniversary');
+    const effectiveYear = parseDateKey(effectiveRange.date).getFullYear();
+    const dynamicRec = resolveDynamicRecurringDisplay(ev, effectiveYear);
+    const isBirthdayCard = Boolean(dynamicRec.isRecurring && dynamicRec.recurrenceType === 'birthday');
+    const isAnniversaryCard = Boolean(dynamicRec.isRecurring && dynamicRec.recurrenceType === 'anniversary');
 
     return (
       <div
@@ -6377,7 +6691,7 @@ export default function App() {
             }`}>
               {formatEventFullDateRange(effectiveRange.date, effectiveRange.endDate)}
             </span>
-            {ev.isRecurringYearly && (
+            {dynamicRec.isRecurring && (
               <span
                 className={`text-xs font-extrabold inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-2xs ${
                   isBirthdayCard
@@ -6390,17 +6704,29 @@ export default function App() {
                 {isBirthdayCard ? (
                   <>
                     <span className="leading-none">🎂</span>
-                    <span>Birthday · Yearly</span>
+                    <span>
+                      {dynamicRec.milestoneBadge
+                        ? `Birthday · ${dynamicRec.milestoneBadge}`
+                        : 'Birthday · Yearly'}
+                    </span>
                   </>
                 ) : isAnniversaryCard ? (
                   <>
                     <Heart className="w-3.5 h-3.5 text-red-500 fill-red-500 dark:text-rose-400 dark:fill-rose-400 shrink-0" />
-                    <span>Anniversary · Yearly</span>
+                    <span>
+                      {dynamicRec.milestoneBadge
+                        ? `${dynamicRec.milestoneBadge} · Yearly`
+                        : 'Anniversary · Yearly'}
+                    </span>
                   </>
                 ) : (
                   <>
                     <RefreshCw className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    <span>Repeats Yearly</span>
+                    <span>
+                      {dynamicRec.milestoneBadge
+                        ? `${dynamicRec.milestoneBadge} · Repeats Yearly`
+                        : 'Repeats Yearly'}
+                    </span>
                   </>
                 )}
               </span>
@@ -6816,7 +7142,7 @@ export default function App() {
                 )}
 
                 <h1 className="text-xl sm:text-2xl font-extrabold text-[#1A3668] dark:text-white leading-snug tracking-tight mb-3">
-                  {ev.title}
+                  {dynamicRec.displayTitle}
                 </h1>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -6847,7 +7173,7 @@ export default function App() {
                   </div>
                   <div className="flex flex-col min-w-0">
                     <span className="text-sm sm:text-base font-bold text-[#1A3668] dark:text-white leading-snug whitespace-normal">
-                      {formatEventFullDateRange(ev.date, ev.endDate)}
+                      {formatEventFullDateRange(effectiveRange.date, effectiveRange.endDate)}
                     </span>
                     <div className="text-xs font-semibold text-[#475569] dark:text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                       {getEventDaysCount(ev.date, ev.endDate) > 1 && (
@@ -6947,75 +7273,10 @@ export default function App() {
 
                 const translationToolbar = (
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {/* Target Language Dropdown */}
-                    <div className="relative inline-flex items-center">
-                      <select
-                        value={preferredTranslationLang}
-                        onChange={(e) => {
-                          const newLang = e.target.value;
-                          handleSelectTranslationLang(newLang);
-                          if (activeTranslationViews[ev.id]) {
-                            handleTranslateEventDescription(ev.id, ev.description || '', newLang, false, ev);
-                          }
-                        }}
-                        className="text-[11px] font-bold pl-2 pr-6 py-1 rounded-lg bg-white/95 dark:bg-slate-800 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-purple-400 appearance-none"
-                        title="Choose target language for translation"
-                      >
-                        {TRANSLATION_LANGUAGES.map((lang) => (
-                          <option key={lang.code} value={lang.code} className="dark:bg-slate-800 text-slate-800 dark:text-slate-200">
-                            {lang.flag} {lang.name}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
-                    </div>
-
-                    {/* Translate / Toggle Button */}
-                    {hasAllRequiredTranslations ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          onClick={() => handleToggleTranslationView(ev.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 transition-colors cursor-pointer"
-                          title={isShowingTranslated ? 'View original notice text' : `Show ${currentLangObj?.name} translation`}
-                        >
-                          <Languages className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                          <span>{isShowingTranslated ? 'Show Original' : 'Show Translation'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', preferredTranslationLang, true, ev)}
-                          disabled={isTranslating}
-                          className="p-1 rounded-lg bg-white/95 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-                          title="Re-translate / Refresh translation to fetch updated text and rules"
-                        >
-                          <RotateCcw className={`w-3.5 h-3.5 ${isTranslating ? 'animate-spin text-purple-600' : ''}`} />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', undefined, false, ev)}
-                        disabled={isTranslating}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                        title={`Translate event details & rules to ${currentLangObj?.name || 'selected language'}`}
-                      >
-                        {isTranslating ? (
-                          <>
-                            <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                            <span>Translating...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Languages className="w-3.5 h-3.5" />
-                            <span>Translate</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-
                     {/* Copy Description Button */}
                     {ev.description && (
                       <button
-                        onClick={() => handleCopyTranslatedDescription(ev.id, currentDisplayDescription || '')}
+                        onClick={() => handleCopyTranslatedDescription(ev.id, ev.description || '')}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-white/95 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
                         title="Copy text"
                       >
@@ -8062,6 +8323,13 @@ export default function App() {
               })}
             </div>
 
+            {/* Whole-Page Language Switcher (Stays active across all tabs until changed/reverted) */}
+            <PageLanguageSwitcher
+              value={siteLanguage}
+              isTranslating={isPageTranslating}
+              onChange={handleSelectSiteLanguage}
+            />
+
             {/* 12-Hour vs 24-Hour Quick Switcher */}
             <button
               onClick={toggleTimeFormat}
@@ -8714,7 +8982,7 @@ export default function App() {
           <div className="w-full min-w-0 flex flex-col gap-5 self-start order-1">
             {/* Calendar Header with Navigation */}
             <div className="bg-white/95 dark:bg-slate-900/90 rounded-[28px] sm:rounded-[32px] p-4 sm:p-8 md:p-9 lg:p-10 pb-8 sm:pb-10 md:pb-12 shadow-xs border border-slate-200/80 dark:border-slate-800 flex flex-col h-auto">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 sm:mb-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4 sm:mb-6">
                 <div className="flex items-center gap-3">
                   <div className="flex flex-col">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -8853,67 +9121,139 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Month Navigation */}
-                <div className="flex items-center gap-2 sm:gap-2.5 self-end sm:self-auto">
-                  <button
-                    onClick={handlePrevMonth}
-                    className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition-all shadow-2xs flex items-center justify-center text-[#1A3668] dark:text-white cursor-pointer"
-                    aria-label="Previous Month"
+                {/* Display Layer Toggles (Events / Purchasing) + Month Navigation */}
+                <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap ml-auto">
+                  <div
+                    className="inline-flex items-center p-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 shadow-2xs gap-1"
+                    role="group"
+                    aria-label="Calendar display toggles"
                   >
-                    <ChevronLeft className="w-4 h-4 sm:w-6 sm:h-6 stroke-[2.5]" />
-                  </button>
-                  <button
-                    onClick={handleNextMonth}
-                    className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition-all shadow-2xs flex items-center justify-center text-[#1A3668] dark:text-white cursor-pointer"
-                    aria-label="Next Month"
-                  >
-                    <ChevronRight className="w-4 h-4 sm:w-6 sm:h-6 stroke-[2.5]" />
-                  </button>
-                  <button
-                    onClick={handleJumpToToday}
-                    title={`Jump to Today (${todayDateStr} · ${userLocalTimezone})`}
-                    className="h-9 sm:h-11 px-3 sm:px-5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition-all shadow-2xs text-xs sm:text-sm font-black text-[#1A3668] dark:text-white cursor-pointer inline-flex items-center gap-1.5 sm:gap-2"
-                  >
-                    <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0" />
-                    <span>Today</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleCalendarEvents}
+                      aria-pressed={showCalendarEvents}
+                      style={showCalendarEvents ? { backgroundColor: currentAccent.colorHex } : undefined}
+                      className={`h-7 sm:h-9 px-2.5 sm:px-3.5 rounded-full text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                        showCalendarEvents
+                          ? 'text-white shadow-xs'
+                          : 'text-[#607494] dark:text-slate-400 hover:text-[#1A3668] dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-700/60'
+                      }`}
+                      title={showCalendarEvents ? 'Hide events on calendar' : 'Show events on calendar'}
+                    >
+                      <span className="leading-none">📅</span>
+                      <span>Events</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleCalendarPurchasing}
+                      aria-pressed={showCalendarPurchasing}
+                      style={showCalendarPurchasing ? { backgroundColor: currentAccent.colorHex } : undefined}
+                      className={`h-7 sm:h-9 px-2.5 sm:px-3.5 rounded-full text-[11px] sm:text-xs font-extrabold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                        showCalendarPurchasing
+                          ? 'text-white shadow-xs'
+                          : 'text-[#607494] dark:text-slate-400 hover:text-[#1A3668] dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-700/60'
+                      }`}
+                      title={showCalendarPurchasing ? 'Hide purchasing timelines on calendar' : 'Show purchasing timelines on calendar'}
+                    >
+                      <span className="leading-none">🛍️</span>
+                      <span>Purchasing</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 sm:gap-2.5">
+                    <button
+                      onClick={handlePrevMonth}
+                      className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition-all shadow-2xs flex items-center justify-center text-[#1A3668] dark:text-white cursor-pointer"
+                      aria-label="Previous Month"
+                    >
+                      <ChevronLeft className="w-4 h-4 sm:w-6 sm:h-6 stroke-[2.5]" />
+                    </button>
+                    <button
+                      onClick={handleNextMonth}
+                      className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition-all shadow-2xs flex items-center justify-center text-[#1A3668] dark:text-white cursor-pointer"
+                      aria-label="Next Month"
+                    >
+                      <ChevronRight className="w-4 h-4 sm:w-6 sm:h-6 stroke-[2.5]" />
+                    </button>
+                    <button
+                      onClick={handleJumpToToday}
+                      title={`Jump to Today (${todayDateStr} · ${userLocalTimezone})`}
+                      className="h-9 sm:h-11 px-3 sm:px-5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition-all shadow-2xs text-xs sm:text-sm font-black text-[#1A3668] dark:text-white cursor-pointer inline-flex items-center gap-1.5 sm:gap-2"
+                    >
+                      <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0" />
+                      <span>Today</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
               {/* Option 3: Compact Purchasing Timelines Strip for Current Month (expanded by default, collapsible) */}
+              {showCalendarPurchasing && (() => {
+                const visibleWinnerRows = isWinnerFilterSelected ? monthWinnerAnnouncements : [];
+                const totalVisibleItems = filteredMonthPurchasingPeriods.length + visibleWinnerRows.length;
+                const filterChipConfigs: Array<{
+                  key: 'active' | 'upcoming' | 'ending_soon' | 'sold_out' | 'winner';
+                  label: string;
+                  count: number;
+                  activeClasses: string;
+                  dotEl: React.ReactNode;
+                }> = [
+                  {
+                    key: 'active',
+                    label: 'Active',
+                    count: purchasingFilterCounts.active,
+                    activeClasses:
+                      'bg-emerald-100 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-200 border-emerald-400 dark:border-emerald-600 ring-1 ring-emerald-400/40 shadow-2xs',
+                    dotEl: <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                  },
+                  {
+                    key: 'upcoming',
+                    label: 'Upcoming',
+                    count: purchasingFilterCounts.upcoming,
+                    activeClasses:
+                      'bg-yellow-100 dark:bg-yellow-950/90 text-yellow-900 dark:text-yellow-200 border-yellow-400 dark:border-yellow-600 ring-1 ring-yellow-400/40 shadow-2xs',
+                    dotEl: <span className="w-2 h-2 rounded-full bg-yellow-400 ring-1 ring-yellow-500/40 shrink-0" />
+                  },
+                  {
+                    key: 'ending_soon',
+                    label: 'Almost Done',
+                    count: purchasingFilterCounts.ending_soon,
+                    activeClasses:
+                      'bg-orange-100 dark:bg-orange-950/90 text-orange-800 dark:text-orange-200 border-orange-400 dark:border-orange-600 ring-1 ring-orange-400/40 shadow-2xs',
+                    dotEl: <span className="w-2 h-2 rounded-full bg-orange-500 shrink-0" />
+                  },
+                  {
+                    key: 'sold_out',
+                    label: 'Sold Out',
+                    count: purchasingFilterCounts.sold_out,
+                    activeClasses:
+                      'bg-red-100 dark:bg-red-950/90 text-red-800 dark:text-red-200 border-red-400 dark:border-red-600 ring-1 ring-red-400/40 shadow-2xs',
+                    dotEl: <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
+                  },
+                  {
+                    key: 'winner',
+                    label: 'Winner Announcement',
+                    count: purchasingFilterCounts.winner,
+                    activeClasses:
+                      'bg-amber-100 dark:bg-amber-950/90 text-amber-900 dark:text-amber-200 border-amber-400 dark:border-amber-600 ring-1 ring-amber-400/40 shadow-2xs',
+                    dotEl: (
+                      <Crown className="w-3 h-3 text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80 shrink-0" />
+                    )
+                  }
+                ];
+
+                return (
               <div className={`mb-4 sm:mb-5 rounded-2xl bg-gradient-to-r ${currentAccent.boxBg} border ${currentAccent.boxBorder} px-3 py-2.5 sm:px-3.5 sm:py-3 transition-colors`}>
-                <div className={`flex items-center justify-between gap-2 flex-wrap ${showPurchasingTimelines && monthPurchasingPeriods.length > 0 ? 'mb-1.5' : ''}`}>
+                <div className={`flex items-center justify-between gap-2 flex-wrap ${showPurchasingTimelines && (totalVisibleItems > 0 || hasPurchasingPhaseFilter) ? 'mb-2' : ''}`}>
                   <div className={`flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider ${currentAccent.boxHeading}`}>
                     <ShoppingBag className={`w-3.5 h-3.5 ${currentAccent.boxIcon} shrink-0`} />
                     <span>Purchasing Timelines · {MONTHS[currentMonthDate.getMonth()]}</span>
                   </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {showPurchasingTimelines && (
-                      <div className="inline-flex items-center gap-2 flex-wrap text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                        <span className="inline-flex items-center gap-1">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                          <span>Active</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <span className="w-2 h-2 rounded-full bg-yellow-400 ring-1 ring-yellow-500/40" />
-                          <span>Upcoming</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <span className="w-2 h-2 rounded-full bg-orange-500" />
-                          <span>Almost Done</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <span className="w-2 h-2 rounded-full bg-red-500" />
-                          <span>Sold Out</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <Crown className="w-3 h-3 text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80 shrink-0" />
-                          <span>Winner Announcement</span>
-                        </span>
-                      </div>
-                    )}
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${currentAccent.boxPill}`}>
-                      {monthPurchasingPeriods.length} {monthPurchasingPeriods.length === 1 ? 'campaign' : 'campaigns'}
+                      {hasPurchasingPhaseFilter
+                        ? `${totalVisibleItems} shown`
+                        : `${monthPurchasingPeriods.length} ${monthPurchasingPeriods.length === 1 ? 'campaign' : 'campaigns'}`}
                     </span>
                     <button
                       type="button"
@@ -8936,9 +9276,69 @@ export default function App() {
                     </button>
                   </div>
                 </div>
-                {showPurchasingTimelines && monthPurchasingPeriods.length > 0 && (
+
+                {/* Clickable Status Filter Toggles (Active, Upcoming, Almost Done, Sold Out, Winner Announcement) */}
+                {showPurchasingTimelines && (
+                  <div
+                    className="flex items-center gap-1.5 flex-wrap mb-2 text-[10.5px] font-bold"
+                    role="group"
+                    aria-label="Filter purchasing timelines by status"
+                  >
+                    {filterChipConfigs.map((chip) => {
+                      const isSelected = purchasingPhaseFilters.includes(chip.key);
+                      const isDimmed = hasPurchasingPhaseFilter && !isSelected;
+                      return (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          onClick={() => togglePurchasingPhaseFilter(chip.key)}
+                          aria-pressed={isSelected}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border transition-all cursor-pointer active:scale-95 ${
+                            isSelected
+                              ? chip.activeClasses
+                              : isDimmed
+                                ? 'bg-white/50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 border-slate-200/60 dark:border-slate-700/60 opacity-70 hover:opacity-100 hover:bg-white/90 dark:hover:bg-slate-800'
+                                : 'bg-white/80 dark:bg-slate-900/65 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700/80 hover:bg-white dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600'
+                          }`}
+                          title={
+                            isSelected
+                              ? `Remove "${chip.label}" filter`
+                              : `Filter calendar & timelines to "${chip.label}"`
+                          }
+                        >
+                          {chip.dotEl}
+                          <span>{chip.label}</span>
+                          {chip.count > 0 && (
+                            <span
+                              className={`text-[9.5px] font-black px-1 rounded-full leading-tight ${
+                                isSelected
+                                  ? 'bg-black/10 dark:bg-white/15'
+                                  : 'bg-slate-200/75 dark:bg-slate-700/80 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {chip.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    {hasPurchasingPhaseFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setPurchasingPhaseFilters([])}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold text-[#1A3668] dark:text-slate-200 bg-white/90 dark:bg-slate-800 hover:bg-white dark:hover:bg-slate-700 border border-slate-200/90 dark:border-slate-700 cursor-pointer transition-colors"
+                        title="Clear purchasing status filters and show all"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                        <span>All</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {showPurchasingTimelines && totalVisibleItems > 0 && (
                   <div className="flex flex-col gap-1.5">
-                    {monthPurchasingPeriods.map((ev) => {
+                    {filteredMonthPurchasingPeriods.map((ev) => {
                       const phase = getPurchasingTimelinePhase(ev);
                       const rawEvMemberIds = Array.from(new Set(ev.members || []));
                       const orderedEvMembers = [
@@ -9016,9 +9416,84 @@ export default function App() {
                         </button>
                       );
                     })}
+
+                    {/* Winner Announcement rows when Winner Announcement filter is toggled on */}
+                    {visibleWinnerRows.map((ev) => {
+                      const wInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs);
+                      const rawEvMemberIds = Array.from(new Set(ev.members || []));
+                      const orderedEvMembers = [
+                        ...settings.members.map((m) => m.id).filter((id) => rawEvMemberIds.includes(id)),
+                        ...rawEvMemberIds.filter((id) => !settings.members.some((m) => m.id === id))
+                      ].map((id) => getMemberById(id));
+                      const mainEventDt = parseDateKey(ev.date);
+                      const mainEventShort = `${mainEventDt.getDate()} ${SHORT_MONTHS[mainEventDt.getMonth()]}`;
+                      return (
+                        <button
+                          key={`month-winner-${ev.id}`}
+                          type="button"
+                          onClick={() => jumpToEventOnCalendar(ev)}
+                          className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/35 hover:bg-amber-50 dark:hover:bg-amber-950/55 border border-amber-200/90 dark:border-amber-800/70 shadow-2xs transition-all cursor-pointer group ${
+                            wInfo.status === 'past' ? 'opacity-75 hover:opacity-100' : ''
+                          }`}
+                          title={`Winner Announcement · Jump to ${ev.title} (${mainEventShort})`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {orderedEvMembers.length > 0 && (
+                              <div className="flex items-center -space-x-1.5 shrink-0">
+                                {orderedEvMembers.map((memberObj) => (
+                                  <span
+                                    key={memberObj.id}
+                                    style={{ backgroundColor: memberObj.circleBg }}
+                                    className="w-5 h-5 rounded-full text-[11px] flex items-center justify-center text-white shrink-0 ring-1.5 ring-white dark:ring-slate-900 shadow-2xs"
+                                    title={memberObj.name}
+                                  >
+                                    <span className="leading-none">{memberObj.emoji}</span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <Crown
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                wInfo.status === 'today'
+                                  ? 'text-amber-500 fill-amber-400 animate-pulse'
+                                  : wInfo.status === 'upcoming'
+                                    ? 'text-amber-500 fill-amber-400'
+                                    : 'text-slate-400 fill-slate-300 dark:text-slate-500'
+                              }`}
+                            />
+                            <div className="min-w-0 flex items-center gap-1.5 flex-wrap text-[11px] sm:text-xs">
+                              <span className="font-extrabold text-[#1A3668] dark:text-white truncate max-w-[150px] sm:max-w-[210px]">
+                                {ev.title}
+                              </span>
+                              <span className="text-[10px] font-bold bg-amber-100/90 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 px-1.5 py-0.5 rounded-md shrink-0">
+                                👑 {formatWinnerAnnouncementSchedule(ev, is12Hour)}
+                              </span>
+                            </div>
+                          </div>
+                          <span className={`text-[10px] font-extrabold ${currentAccent.boxLinkText} group-hover:translate-x-0.5 transition-transform shrink-0 whitespace-nowrap`}>
+                            Event {mainEventShort} →
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {showPurchasingTimelines && hasPurchasingPhaseFilter && totalVisibleItems === 0 && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/75 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <span>No matching purchasing campaigns or winner announcements in {MONTHS[currentMonthDate.getMonth()]}.</span>
+                    <button
+                      type="button"
+                      onClick={() => setPurchasingPhaseFilters([])}
+                      className={`font-extrabold ${currentAccent.boxLinkText} hover:underline shrink-0 cursor-pointer`}
+                    >
+                      Show All
+                    </button>
                   </div>
                 )}
               </div>
+                );
+              })()}
 
               {/* Bordered Calendar Grid (Horizontal row borders only, no vertical lines) */}
               <div className="rounded-2xl sm:rounded-3xl border border-slate-200/90 dark:border-slate-700/80 overflow-hidden bg-white/80 dark:bg-slate-900/40 shadow-2xs">
@@ -9047,8 +9522,8 @@ export default function App() {
 
                       const isSelected = cell.dateStr === selectedDateStr;
                       const isToday = cell.dateStr === todayDateStr;
-                      const dayEvents = eventsByDate[cell.dateStr] || [];
-                      const purchasingDay = purchasingByDate[cell.dateStr];
+                      const dayEvents = showCalendarEvents ? (eventsByDate[cell.dateStr] || []) : [];
+                      const purchasingDay = showCalendarPurchasing ? filteredPurchasingByDate[cell.dateStr] : undefined;
                       const hasPurchasingStart = Boolean(purchasingDay && purchasingDay.starts.length > 0);
                       const hasPurchasingEnd = Boolean(purchasingDay && purchasingDay.ends.length > 0);
                       const hasPurchasingActive = Boolean(purchasingDay && purchasingDay.active.length > 0);
@@ -9097,9 +9572,12 @@ export default function App() {
                         return { backgroundColor: currentAccent.colorHex };
                       };
 
-                      const dayWinnerAnnouncements = (winnerAnnouncementsByDate[cell.dateStr] || []).filter(
-                        (ev) => ev.date !== cell.dateStr
-                      );
+                      const dayWinnerAnnouncements =
+                        showCalendarPurchasing && showWinnerIndicators
+                          ? (winnerAnnouncementsByDate[cell.dateStr] || []).filter(
+                              (ev) => ev.date !== cell.dateStr || isWinnerFilterSelected
+                            )
+                          : [];
                       const hasWinnerAnnouncementOnDay = dayWinnerAnnouncements.length > 0;
                       const winnerDayStatuses = dayWinnerAnnouncements.map(
                         (ev) => getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs).status
@@ -9113,14 +9591,15 @@ export default function App() {
                               ? 'past'
                               : null;
 
+                      const cellYear = parseDateKey(cell.dateStr).getFullYear();
                       const birthdayEventsOnDay = dayEvents.filter(
-                        (ev) => ev.isRecurringYearly && ev.recurrenceType === 'birthday'
+                        (ev) => isEffectiveRecurringYearly(ev) && getEffectiveRecurrenceType(ev) === 'birthday'
                       );
                       const anniversaryEventsOnDay = dayEvents.filter(
-                        (ev) => ev.isRecurringYearly && ev.recurrenceType === 'anniversary'
+                        (ev) => isEffectiveRecurringYearly(ev) && getEffectiveRecurrenceType(ev) === 'anniversary'
                       );
                       const yearlyRecurringEventsOnDay = dayEvents.filter(
-                        (ev) => ev.isRecurringYearly && (!ev.recurrenceType || ev.recurrenceType === 'yearly')
+                        (ev) => isEffectiveRecurringYearly(ev) && getEffectiveRecurrenceType(ev) === 'yearly'
                       );
                       const hasBirthdayOnDay = birthdayEventsOnDay.length > 0;
                       const hasAnniversaryOnDay = anniversaryEventsOnDay.length > 0;
@@ -9128,13 +9607,22 @@ export default function App() {
 
                       const tooltipLines: string[] = [];
                       birthdayEventsOnDay.forEach((ev) => {
-                        tooltipLines.push(`🎂 Birthday: ${ev.title}`);
+                        const dr = resolveDynamicRecurringDisplay(ev, cellYear);
+                        tooltipLines.push(
+                          `🎂 Birthday: ${dr.displayTitle}${dr.milestoneBadge ? ` (${dr.milestoneBadge})` : ''}`
+                        );
                       });
                       anniversaryEventsOnDay.forEach((ev) => {
-                        tooltipLines.push(`❤️ Anniversary: ${ev.title}`);
+                        const dr = resolveDynamicRecurringDisplay(ev, cellYear);
+                        tooltipLines.push(
+                          `❤️ Anniversary: ${dr.displayTitle}${dr.milestoneBadge ? ` (${dr.milestoneBadge})` : ''}`
+                        );
                       });
                       yearlyRecurringEventsOnDay.forEach((ev) => {
-                        tooltipLines.push(`🔁 Yearly: ${ev.title}`);
+                        const dr = resolveDynamicRecurringDisplay(ev, cellYear);
+                        tooltipLines.push(
+                          `🔁 Yearly: ${dr.displayTitle}${dr.milestoneBadge ? ` (${dr.milestoneBadge})` : ''}`
+                        );
                       });
                       if (hasPurchasingActive) {
                         purchasingDay!.active.forEach((ev) => {
@@ -9201,7 +9689,12 @@ export default function App() {
                             <div className="absolute top-0.5 left-0.5 sm:top-1 sm:left-1 inline-flex items-center gap-0.5 pointer-events-none">
                               {hasBirthdayOnDay && (
                                 <span
-                                  title={birthdayEventsOnDay.map((ev) => `🎂 ${ev.title}`).join(' · ')}
+                                  title={birthdayEventsOnDay
+                                    .map((ev) => {
+                                      const dr = resolveDynamicRecurringDisplay(ev, cellYear);
+                                      return `🎂 ${dr.displayTitle}${dr.milestoneBadge ? ` (${dr.milestoneBadge})` : ''}`;
+                                    })
+                                    .join(' · ')}
                                   className="text-[11px] sm:text-sm leading-none select-none drop-shadow-2xs"
                                 >
                                   🎂
@@ -9209,7 +9702,12 @@ export default function App() {
                               )}
                               {hasAnniversaryOnDay && (
                                 <span
-                                  title={anniversaryEventsOnDay.map((ev) => `❤️ ${ev.title}`).join(' · ')}
+                                  title={anniversaryEventsOnDay
+                                    .map((ev) => {
+                                      const dr = resolveDynamicRecurringDisplay(ev, cellYear);
+                                      return `❤️ ${dr.displayTitle}${dr.milestoneBadge ? ` (${dr.milestoneBadge})` : ''}`;
+                                    })
+                                    .join(' · ')}
                                   className="inline-flex items-center -space-x-1 select-none drop-shadow-2xs"
                                 >
                                   <Heart className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-red-500 fill-red-500 dark:text-rose-400 dark:fill-rose-400" />
@@ -9218,7 +9716,12 @@ export default function App() {
                               )}
                               {!hasBirthdayOnDay && !hasAnniversaryOnDay && hasYearlyRecurringOnDay && (
                                 <span
-                                  title={yearlyRecurringEventsOnDay.map((ev) => `🔁 ${ev.title}`).join(' · ')}
+                                  title={yearlyRecurringEventsOnDay
+                                    .map((ev) => {
+                                      const dr = resolveDynamicRecurringDisplay(ev, cellYear);
+                                      return `🔁 ${dr.displayTitle}${dr.milestoneBadge ? ` (${dr.milestoneBadge})` : ''}`;
+                                    })
+                                    .join(' · ')}
                                   className="inline-flex items-center justify-center"
                                 >
                                   <RefreshCw className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-indigo-500 dark:text-indigo-400" />
@@ -9227,22 +9730,32 @@ export default function App() {
                             </div>
                           )}
 
-                          {/* Live status corner indicator(s) for purchasing milestones & upcoming/today winner announcements */}
+                          {/* Live status corner indicator(s) for purchasing milestones & winner announcements */}
                           {(((hasPurchasingStart || hasPurchasingEnd) && milestoneDotPhase) ||
-                            (hasWinnerAnnouncementOnDay && (winnerDayPhase === 'today' || winnerDayPhase === 'upcoming'))) && (
+                            (hasWinnerAnnouncementOnDay &&
+                              (isWinnerFilterSelected || winnerDayPhase === 'today' || winnerDayPhase === 'upcoming'))) && (
                             <div className="absolute top-0.5 right-0.5 sm:top-1 sm:right-1 inline-flex items-center gap-0.5">
-                              {hasWinnerAnnouncementOnDay && (winnerDayPhase === 'today' || winnerDayPhase === 'upcoming') && (
+                              {hasWinnerAnnouncementOnDay &&
+                                (isWinnerFilterSelected || winnerDayPhase === 'today' || winnerDayPhase === 'upcoming') && (
                                 <span
                                   title={
                                     winnerDayPhase === 'today'
                                       ? 'Winner Announcement Today'
-                                      : 'Upcoming Winner Announcement'
+                                      : winnerDayPhase === 'upcoming'
+                                        ? 'Upcoming Winner Announcement'
+                                        : 'Past Winner Announcement'
                                   }
                                   className={`inline-flex items-center justify-center ${
                                     winnerDayPhase === 'today' ? 'animate-pulse' : ''
                                   }`}
                                 >
-                                  <Crown className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80 drop-shadow-2xs" />
+                                  <Crown
+                                    className={`w-3 h-3 sm:w-3.5 sm:h-3.5 drop-shadow-2xs ${
+                                      winnerDayPhase === 'past'
+                                        ? 'text-slate-400 fill-slate-300 dark:text-slate-500 dark:fill-slate-600'
+                                        : 'text-amber-500 fill-amber-400 dark:text-amber-400 dark:fill-amber-400/80'
+                                    }`}
+                                  />
                                 </span>
                               )}
                               {(hasPurchasingStart || hasPurchasingEnd) && milestoneDotPhase && (
@@ -9377,19 +9890,21 @@ export default function App() {
               </div>
 
               {/* Special Recurring Dates Legend */}
-              <div className="mt-5 md:mt-6 flex items-center justify-center gap-3 sm:gap-4 flex-wrap text-[10.5px] sm:text-xs font-bold text-slate-600 dark:text-slate-300">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border-2 border-amber-400 bg-amber-50/80 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200">
-                  <span className="leading-none">🎂</span>
-                  <span>Birthday</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border-2 border-red-500 bg-rose-50/80 dark:bg-rose-950/40 text-red-800 dark:text-rose-200">
-                  <span className="inline-flex items-center -space-x-1">
-                    <Heart className="w-3 h-3 text-red-500 fill-red-500 dark:text-rose-400 dark:fill-rose-400" />
-                    <Heart className="w-2 h-2 text-rose-400 fill-rose-400 dark:text-rose-300 dark:fill-rose-300 -mt-1" />
+              {showCalendarEvents && (
+                <div className="mt-5 md:mt-6 flex items-center justify-center gap-3 sm:gap-4 flex-wrap text-[10.5px] sm:text-xs font-bold text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border-2 border-amber-400 bg-amber-50/80 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200">
+                    <span className="leading-none">🎂</span>
+                    <span>Birthday</span>
                   </span>
-                  <span>Anniversary</span>
-                </span>
-              </div>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border-2 border-red-500 bg-rose-50/80 dark:bg-rose-950/40 text-red-800 dark:text-rose-200">
+                    <span className="inline-flex items-center -space-x-1">
+                      <Heart className="w-3 h-3 text-red-500 fill-red-500 dark:text-rose-400 dark:fill-rose-400" />
+                      <Heart className="w-2 h-2 text-rose-400 fill-rose-400 dark:text-rose-300 dark:fill-rose-300 -mt-1" />
+                    </span>
+                    <span>Anniversary</span>
+                  </span>
+                </div>
+              )}
 
               {/* Week Toggle */}
               <div className="border-t border-slate-100 dark:border-slate-800 mt-4 pt-4 pb-1 flex justify-center">
@@ -9423,11 +9938,19 @@ export default function App() {
                     {formattedSelectedDate}
                   </h2>
                   <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300">
-                    {selectedDayEvents.length === 0
-                      ? 'No events'
-                      : `${selectedDayEvents.length} ${
-                          selectedDayEvents.length === 1 ? 'event scheduled' : 'events scheduled'
-                        }`}
+                    {showCalendarEvents
+                      ? selectedDayEvents.length === 0
+                        ? 'No events'
+                        : `${selectedDayEvents.length} ${
+                            selectedDayEvents.length === 1 ? 'event scheduled' : 'events scheduled'
+                          }`
+                      : selectedDayPurchasingEvents.length + selectedDayWinnerEvents.length === 0
+                        ? 'No purchasing'
+                        : `${selectedDayPurchasingEvents.length + selectedDayWinnerEvents.length} ${
+                            selectedDayPurchasingEvents.length + selectedDayWinnerEvents.length === 1
+                              ? 'purchasing update'
+                              : 'purchasing updates'
+                          }`}
                   </span>
                 </div>
 
@@ -9444,7 +9967,7 @@ export default function App() {
               </div>
 
               {/* Event switcher tabs if day has multiple events */}
-              {selectedDayEvents.length > 1 && (
+              {showCalendarEvents && selectedDayEvents.length > 1 && (
                 <div className="flex items-center gap-2 flex-wrap mb-3.5">
                   <button
                     onClick={() => setSelectedDayActiveEventId(null)}
@@ -9458,6 +9981,10 @@ export default function App() {
                   </button>
                   {selectedDayEvents.map((evItem) => {
                     const firstMember = evItem.members && evItem.members[0] ? getMemberById(evItem.members[0]) : null;
+                    const pillDynamic = resolveDynamicRecurringDisplay(
+                      evItem,
+                      parseDateKey(selectedDateStr).getFullYear()
+                    );
                     return (
                       <button
                         key={evItem.id}
@@ -9471,7 +9998,7 @@ export default function App() {
                         {firstMember && <span className="leading-none">{firstMember.emoji}</span>}
                         <span>{formatEventTime(evItem, is12Hour) || 'TBA'}</span>
                         <span>·</span>
-                        <span className="max-w-[130px] truncate">{evItem.title}</span>
+                        <span className="max-w-[140px] truncate">{pillDynamic.displayTitle}</span>
                         {evItem.members && evItem.members.length === 1 && firstMember && (
                           <span className="text-[10px] opacity-85 font-semibold">({firstMember.name})</span>
                         )}
@@ -9482,7 +10009,7 @@ export default function App() {
               )}
 
               {/* Active Purchasing Period Banner for Selected Day (if any purchasing window covers this date) */}
-              {selectedDayPurchasingEvents.length > 0 && (
+              {showCalendarPurchasing && selectedDayPurchasingEvents.length > 0 && (
                 <div className="mb-4 flex flex-col gap-2.5">
                   {selectedDayPurchasingEvents.map((ev) => {
                     const pInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
@@ -9614,7 +10141,7 @@ export default function App() {
               )}
 
               {/* Winner Announcement Banner for Selected Day (clicks jump straight to the main event details) */}
-              {selectedDayWinnerEvents.length > 0 && (
+              {showCalendarPurchasing && selectedDayWinnerEvents.length > 0 && (
                 <div className="mb-4 flex flex-col gap-2.5">
                   {selectedDayWinnerEvents.map((ev) => {
                     const wInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs);
@@ -9710,7 +10237,31 @@ export default function App() {
               )}
 
               {/* Selected Day Events List or Empty State */}
-              {selectedDayEvents.length === 0 ? (
+              {!showCalendarEvents ? (
+                selectedDayPurchasingEvents.length === 0 && selectedDayWinnerEvents.length === 0 ? (
+                  <div className="bg-white/95 dark:bg-slate-900/90 rounded-[32px] shadow-xs py-14 px-6 flex flex-col items-center justify-center text-center border border-slate-200/80 dark:border-slate-800 min-h-[320px]">
+                    <div className="mb-3 text-4xl select-none">🛍️</div>
+                    <h3 className="text-lg font-bold text-[#1A3668] dark:text-white mb-1">
+                      No purchasing windows on this day
+                    </h3>
+                    <p className="text-xs sm:text-sm font-medium text-[#475569] dark:text-slate-400 max-w-sm">
+                      {selectedDayEvents.length > 0
+                        ? `There ${selectedDayEvents.length === 1 ? 'is 1 event' : `are ${selectedDayEvents.length} events`} scheduled on this date while 📅 Events is toggled off.`
+                        : 'Select a day with purchasing lines, badges, or a winner crown on the calendar.'}
+                    </p>
+                    {selectedDayEvents.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCalendarEvents(true)}
+                        style={{ backgroundColor: currentAccent.colorHex }}
+                        className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold text-white px-4 py-2 rounded-full transition-opacity cursor-pointer shadow-xs hover:opacity-90"
+                      >
+                        <span>📅 Show Events too</span>
+                      </button>
+                    )}
+                  </div>
+                ) : null
+              ) : selectedDayEvents.length === 0 ? (
                 <div className="bg-white/95 dark:bg-slate-900/90 rounded-[32px] shadow-xs py-14 px-6 flex flex-col items-center justify-center text-center border border-slate-200/80 dark:border-slate-800 min-h-[380px]">
                   <div className="mb-4">
                     <TrioBadges members={settings.members} size="lg" />
@@ -9719,7 +10270,7 @@ export default function App() {
                     No events scheduled on this day
                   </h3>
                   <p className="text-xs sm:text-sm font-medium text-[#475569] dark:text-slate-400 max-w-sm">
-                    {selectedDayPurchasingEvents.length > 0 || selectedDayWinnerEvents.length > 0
+                    {showCalendarPurchasing && (selectedDayPurchasingEvents.length > 0 || selectedDayWinnerEvents.length > 0)
                       ? 'There is a purchasing window or winner announcement listed above—click View Event to jump straight to the main event details.'
                       : 'Select a marked day with colored dots on the calendar, or switch to the List view to see upcoming appearances.'}
                   </p>
@@ -11092,18 +11643,154 @@ export default function App() {
                         </button>
                       </div>
 
+                      {/* Birth Year / Start Year for Automatic Yearly Age & Anniversary Increment */}
+                      <div className="bg-white/80 dark:bg-slate-900/60 border border-purple-200/80 dark:border-purple-800/70 rounded-xl p-2.5 space-y-1.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                            {formRecurrenceType === 'birthday'
+                              ? 'Birth Year (auto-updates age every year)'
+                              : formRecurrenceType === 'anniversary'
+                                ? 'Start / Debut Year (auto-updates 1st, 2nd, 3rd…)'
+                                : 'Origin Year (optional auto-counter)'}
+                          </label>
+                          <input
+                            type="number"
+                            min={1900}
+                            max={2100}
+                            value={formOriginYear}
+                            onChange={(e) => setFormOriginYear(e.target.value)}
+                            placeholder={
+                              formRecurrenceType === 'birthday'
+                                ? 'e.g. 1994 or 1999'
+                                : 'e.g. 2022'
+                            }
+                            className="w-full sm:w-40 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-400"
+                          />
+                        </div>
+                        {(() => {
+                          const yr = Number(formOriginYear.trim());
+                          const refYear = formDate ? parseDateKey(formDate).getFullYear() : new Date().getFullYear();
+                          if (Number.isInteger(yr) && yr >= 1900 && yr <= refYear) {
+                            const countNow = refYear - yr;
+                            const countNext = countNow + 1;
+                            return (
+                              <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                ✨ Auto-updating every year:{' '}
+                                {formRecurrenceType === 'birthday'
+                                  ? `${refYear} → Turns ${countNow} · ${refYear + 1} → Turns ${countNext}`
+                                  : formRecurrenceType === 'anniversary'
+                                    ? `${refYear} → ${formatOrdinal(countNow)} Anniversary · ${refYear + 1} → ${formatOrdinal(countNext)} Anniversary`
+                                    : `${refYear} → Year ${countNow} · ${refYear + 1} → Year ${countNext}`}
+                              </p>
+                            );
+                          }
+                          return (
+                            <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                              Leave blank for auto-detection (Jimmy 1994, Sea 1999, JimmySea July 2022) or enter a year.
+                            </p>
+                          );
+                        })()}
+                      </div>
+
                       {formDate && (
                         <p className="text-[11px] font-semibold text-purple-800/90 dark:text-purple-300/90">
                           {formRecurrenceType === 'birthday'
-                            ? `🎂 Repeats every year on ${MONTHS[parseDateKey(formDate).getMonth()]} ${parseDateKey(formDate).getDate()} with a gold border & cake badge.`
+                            ? `🎂 Repeats every year on ${MONTHS[parseDateKey(formDate).getMonth()]} ${parseDateKey(formDate).getDate()} with a gold border, cake badge & auto-updated age.`
                             : formRecurrenceType === 'anniversary'
-                              ? `❤️ Repeats every year on ${MONTHS[parseDateKey(formDate).getMonth()]} ${parseDateKey(formDate).getDate()} with a red border & hearts badge.`
+                              ? `❤️ Repeats every year on ${MONTHS[parseDateKey(formDate).getMonth()]} ${parseDateKey(formDate).getDate()} with a red border, hearts badge & auto-updated anniversary count.`
                               : `🔁 Repeats automatically every year on ${MONTHS[parseDateKey(formDate).getMonth()]} ${parseDateKey(formDate).getDate()}.`}
                         </p>
                       )}
                     </div>
                   )}
                 </div>
+
+                {/* Weekly Series Episode Auto-Generator (for adding EP 1–10 in one click) */}
+                {!editingEvent && !formIsRecurringYearly && (
+                  <div className="pt-2.5 border-t border-purple-200/70 dark:border-purple-800/70 space-y-2.5">
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={formGenerateWeeklySeries}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setFormGenerateWeeklySeries(checked);
+                          if (checked && (!formCategory || formCategory === 'Event')) {
+                            setFormCategory('Series Broadcast');
+                          }
+                        }}
+                        className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
+                      />
+                      <span className="text-xs font-bold text-purple-900 dark:text-purple-200 inline-flex items-center gap-1.5">
+                        <Tv className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                        <span>Auto-Generate Weekly Series Episodes (EP 1–10, etc.)</span>
+                      </span>
+                    </label>
+
+                    {formGenerateWeeklySeries && (
+                      <div className="bg-white/80 dark:bg-slate-900/60 border border-purple-200/80 dark:border-purple-800/70 rounded-xl p-3 space-y-2.5">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                              Start EP #
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={99}
+                              value={formWeeklyStartEp}
+                              onChange={(e) => setFormWeeklyStartEp(Math.max(1, Number(e.target.value) || 1))}
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                              Total Episodes
+                            </label>
+                            <input
+                              type="number"
+                              min={2}
+                              max={24}
+                              value={formWeeklyTotalEps}
+                              onChange={(e) =>
+                                setFormWeeklyTotalEps(Math.min(24, Math.max(2, Number(e.target.value) || 2)))
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                              Every (Days)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={31}
+                              value={formWeeklyIntervalDays}
+                              onChange={(e) =>
+                                setFormWeeklyIntervalDays(Math.min(31, Math.max(1, Number(e.target.value) || 7)))
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        {formDate && (
+                          <p className="text-[11px] font-semibold text-purple-800 dark:text-purple-300">
+                            📺 Will create{' '}
+                            <span className="font-extrabold">
+                              EP.{formWeeklyStartEp} – EP.{formWeeklyStartEp + formWeeklyTotalEps - 1}
+                            </span>{' '}
+                            from <span className="font-bold">{formDate}</span> to{' '}
+                            <span className="font-bold">
+                              {addDaysToDateKey(formDate, (formWeeklyTotalEps - 1) * formWeeklyIntervalDays)}
+                            </span>{' '}
+                            (auto-updating episode numbers in title & hashtags).
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Time & Timezone Selection with Start Time, End Time, Scroll Wheel & All-Day Event Toggle */}
@@ -17638,70 +18325,8 @@ export default function App() {
                     ))}
                   </div>
 
-                  {/* Translation & Copy Actions */}
+                  {/* Copy Action */}
                   <div className="flex items-center gap-2 flex-wrap">
-                    {/* Language Selector */}
-                    <div className="relative inline-flex items-center">
-                      <select
-                        value={preferredTranslationLang}
-                        onChange={(e) => {
-                          const newLang = e.target.value;
-                          handleSelectTranslationLang(newLang);
-                          if (activeTranslationViews[ev.id]) {
-                            handleTranslateEventDescription(ev.id, ev.description || '', newLang, false, ev);
-                          }
-                        }}
-                        className="text-[11px] font-bold pl-2 pr-6 py-1 rounded-lg bg-white dark:bg-slate-800 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none appearance-none"
-                      >
-                        {TRANSLATION_LANGUAGES.map((lang) => (
-                          <option key={lang.code} value={lang.code} className="dark:bg-slate-800 text-slate-800 dark:text-slate-200">
-                            {lang.flag} {lang.name}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
-                    </div>
-
-                    {/* Translate Button */}
-                    {hasAllRequiredTranslations ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          onClick={() => handleToggleTranslationView(ev.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 cursor-pointer"
-                        >
-                          <Languages className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                          <span>{isShowingTranslated ? 'Show Original' : 'Show Translation'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', preferredTranslationLang, true, ev)}
-                          disabled={isTranslating}
-                          className="p-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-                          title="Re-translate / Refresh translation to fetch updated text and rules"
-                        >
-                          <RotateCcw className={`w-3.5 h-3.5 ${isTranslating ? 'animate-spin text-purple-600' : ''}`} />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        onClick={() => handleTranslateEventDescription(ev.id, ev.description || '', undefined, false, ev)}
-                        disabled={isTranslating}
-                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white cursor-pointer disabled:opacity-50"
-                      >
-                        {isTranslating ? (
-                          <>
-                            <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                            <span>Translating...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Languages className="w-3 h-3" />
-                            <span>Translate</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-
                     {/* Copy Announcement Button */}
                     <button
                       onClick={() => {

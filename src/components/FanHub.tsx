@@ -1846,119 +1846,14 @@ export const FanHub: React.FC<FanHubProps> = ({
                           )}
                         </div>
 
-                        {/* Description & Selectable Translation */}
-                        {(() => {
-                          const isClubTrans = Boolean(activeClubTranslation[club.id]);
-                          const clubTargetLang = selectedClubLang[club.id] || 'en';
-                          const targetClubLangObj =
-                            TRANSLATION_LANGUAGES.find((l) => l.code === clubTargetLang) || TRANSLATION_LANGUAGES[0];
-                          const translatedBioText =
-                            clubTranslations[club.id]?.[clubTargetLang] ||
-                            (clubTargetLang === 'en' ? club.translatedDescription : undefined);
-
-                          return (
-                            <div className="space-y-2 pt-0.5">
-                              {isClubTrans && translatedBioText ? (
-                                <div className="p-3.5 sm:p-4 rounded-2xl bg-purple-50/90 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-800/80">
-                                  <div className="flex items-center justify-between text-[11px] font-extrabold uppercase text-purple-700 dark:text-purple-300 mb-1.5">
-                                    <span className="flex items-center gap-1.5">
-                                      <Languages className="w-3.5 h-3.5 text-purple-600" />
-                                      <span>Bio Translation</span>
-                                    </span>
-                                    <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400">
-                                      {targetClubLangObj.flag} {targetClubLangObj.name}
-                                    </span>
-                                  </div>
-                                  <p className="text-[13px] sm:text-sm text-[#1A3668] dark:text-purple-100 font-medium leading-relaxed whitespace-pre-wrap">
-                                    {translatedBioText}
-                                  </p>
-                                </div>
-                              ) : (
-                                <p className="text-[13px] sm:text-sm text-slate-600 dark:text-slate-300 font-medium leading-relaxed whitespace-pre-wrap">
-                                  {club.description}
-                                </p>
-                              )}
-
-                              {/* Language Dropdown & Translate Button (matching events) */}
-                              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex-wrap">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <div className="relative inline-flex items-center">
-                                    <select
-                                      value={clubTargetLang}
-                                      onChange={(e) => {
-                                        const newLang = e.target.value;
-                                        setSelectedClubLang((prev) => ({ ...prev, [club.id]: newLang }));
-                                        if (activeClubTranslation[club.id]) {
-                                          handleTranslateClubBio(club, newLang, true);
-                                        }
-                                      }}
-                                      className="text-xs font-bold pl-2.5 pr-6 py-1 rounded-lg bg-white dark:bg-slate-800 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-purple-400 appearance-none"
-                                      title="Choose target language for fan club bio"
-                                    >
-                                      {TRANSLATION_LANGUAGES.map((lang) => (
-                                        <option key={lang.code} value={lang.code}>
-                                          {lang.flag} {lang.name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                    <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
-                                  </div>
-
-                                  {translatedBioText ? (
-                                    <div className="inline-flex items-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleTranslateClubBio(club, clubTargetLang)}
-                                        disabled={isTranslatingClub[club.id]}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 transition-colors cursor-pointer"
-                                        title={isClubTrans ? "View original bio" : `Show ${targetClubLangObj?.name} translation`}
-                                      >
-                                        <Languages className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                                        <span>{isClubTrans ? 'Show Original' : 'Show Translation'}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleTranslateClubBio(club, clubTargetLang, true)}
-                                        disabled={isTranslatingClub[club.id]}
-                                        className="p-1 rounded-lg bg-white/95 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-                                        title="Re-translate / Refresh translation"
-                                      >
-                                        <RotateCcw className={`w-3.5 h-3.5 ${isTranslatingClub[club.id] ? 'animate-spin text-purple-600' : ''}`} />
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleTranslateClubBio(club, clubTargetLang, true)}
-                                      disabled={isTranslatingClub[club.id]}
-                                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                                      title={`Translate bio to ${targetClubLangObj?.name}`}
-                                    >
-                                      {isTranslatingClub[club.id] ? (
-                                        <>
-                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                          <span>Translating...</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Languages className="w-3.5 h-3.5" />
-                                          <span>Translate</span>
-                                        </>
-                                      )}
-                                    </button>
-                                  )}
-                                </div>
-
-                                {isClubTrans && (
-                                  <span className="text-xs font-bold text-purple-600 dark:text-purple-400 flex items-center gap-1">
-                                    <span>{targetClubLangObj.flag}</span>
-                                    <span>{targetClubLangObj.name}</span>
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })()}
+                        {/* Description */}
+                        {club.description && (
+                          <div className="pt-0.5">
+                            <p className="text-[13px] sm:text-sm text-slate-600 dark:text-slate-300 font-medium leading-relaxed whitespace-pre-wrap">
+                              {club.description}
+                            </p>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -2204,41 +2099,14 @@ export const FanHub: React.FC<FanHubProps> = ({
                                   );
                                 })()}
 
-                                {/* EVENT DESCRIPTION (Follows single club translation when active) */}
-                                {(() => {
-                                  const eventKey = ev.id || `${club.id}-ev-${evIdx}`;
-                                  const clubLang = selectedClubLang[club.id] || 'en';
-                                  const isClubTrans = Boolean(activeClubTranslation[club.id]);
-                                  const targetClubLangObj =
-                                    TRANSLATION_LANGUAGES.find((l) => l.code === clubLang) ||
-                                    TRANSLATION_LANGUAGES[0];
-                                  const translatedEvText = eventTranslations[eventKey]?.[clubLang];
-
-                                  return (
-                                    <div className="space-y-1.5 pt-0.5">
-                                      {isClubTrans && translatedEvText ? (
-                                        <div className="p-3 rounded-xl bg-purple-50/90 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-800/80">
-                                          <div className="flex items-center justify-between text-[10px] font-extrabold uppercase text-purple-700 dark:text-purple-300 mb-1">
-                                            <span className="flex items-center gap-1">
-                                              <Languages className="w-3 h-3 text-purple-600" />
-                                              <span>Event Details Translation</span>
-                                            </span>
-                                            <span className="text-[10px] font-bold text-purple-600 dark:text-purple-400">
-                                              {targetClubLangObj.flag} {targetClubLangObj.name}
-                                            </span>
-                                          </div>
-                                          <p className="text-xs text-[#1A3668] dark:text-purple-100 font-medium leading-relaxed whitespace-pre-wrap">
-                                            {translatedEvText}
-                                          </p>
-                                        </div>
-                                      ) : ev.description ? (
-                                        <p className="text-xs sm:text-[12.5px] text-slate-600 dark:text-slate-300 font-medium leading-relaxed whitespace-pre-wrap">
-                                          {ev.description}
-                                        </p>
-                                      ) : null}
-                                    </div>
-                                  );
-                                })()}
+                                {/* EVENT DESCRIPTION */}
+                                {ev.description && (
+                                  <div className="pt-0.5">
+                                    <p className="text-xs sm:text-[12.5px] text-slate-600 dark:text-slate-300 font-medium leading-relaxed whitespace-pre-wrap">
+                                      {ev.description}
+                                    </p>
+                                  </div>
+                                )}
 
                                 {/* OPTIONAL FUNDRAISING GOAL & PROGRESS BAR FOR FAN CLUB EVENT */}
                                 {(() => {
@@ -2668,134 +2536,25 @@ export const FanHub: React.FC<FanHubProps> = ({
                         </div>
                       </div>
 
-                      {/* Description, Menu Concept, Selectable Translation, & Delivery Notes */}
-                      {(() => {
-                        const isProjTrans = Boolean(activeProjectTranslation[proj.id]);
-                        const projTargetLang = selectedProjectLang[proj.id] || 'en';
-                        const targetProjLangObj =
-                          TRANSLATION_LANGUAGES.find((l) => l.code === projTargetLang) || TRANSLATION_LANGUAGES[0];
-                        const cachedProj = projectTranslations[proj.id]?.[projTargetLang];
-                        const translatedDesc =
-                          cachedProj?.description || (projTargetLang === 'en' ? proj.translatedDescription : undefined);
-                        const translatedNotes =
-                          cachedProj?.notes || (projTargetLang === 'en' ? proj.translatedDeliveryNotes : undefined);
+                      {/* Description, Menu Concept, & Delivery Notes */}
+                      <div className="space-y-2.5">
+                        {proj.description && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 font-medium leading-relaxed whitespace-pre-wrap">
+                            {proj.description}
+                          </p>
+                        )}
 
-                        return (
-                          <div className="space-y-2.5">
-                            {/* Menu Concept Description */}
-                            {isProjTrans && translatedDesc ? (
-                              <div className="p-3.5 rounded-2xl bg-purple-50/90 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-800/80 space-y-1">
-                                <div className="flex items-center justify-between text-[10px] font-extrabold uppercase text-purple-700 dark:text-purple-300">
-                                  <span className="flex items-center gap-1">
-                                    <Sparkles className="w-3 h-3 text-purple-600" />
-                                    <span>Menu Concept & Details</span>
-                                  </span>
-                                  <span className="text-[10px] font-bold text-purple-600 dark:text-purple-400">
-                                    {targetProjLangObj.flag} {targetProjLangObj.name}
-                                  </span>
-                                </div>
-                                <p className="text-xs text-[#1A3668] dark:text-purple-100 font-medium leading-relaxed whitespace-pre-wrap">
-                                  {translatedDesc}
-                                </p>
-                              </div>
-                            ) : (
-                              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium leading-relaxed whitespace-pre-wrap">
-                                {proj.description}
-                              </p>
-                            )}
-
-                            {/* Target Language Dropdown & Translate Button (matching events) */}
-                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex-wrap">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <div className="relative inline-flex items-center">
-                                  <select
-                                    value={projTargetLang}
-                                    onChange={(e) => {
-                                      const newLang = e.target.value;
-                                      setSelectedProjectLang((prev) => ({ ...prev, [proj.id]: newLang }));
-                                      if (activeProjectTranslation[proj.id]) {
-                                        handleTranslateFoodProject(proj, newLang, true);
-                                      }
-                                    }}
-                                    className="text-[11px] font-bold pl-2.5 pr-6 py-1 rounded-lg bg-white dark:bg-slate-800 text-[#1A3668] dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-purple-400 appearance-none"
-                                    title="Choose target language for food support details"
-                                  >
-                                    {TRANSLATION_LANGUAGES.map((lang) => (
-                                      <option key={lang.code} value={lang.code}>
-                                        {lang.flag} {lang.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
-                                </div>
-
-                                {translatedDesc ? (
-                                  <div className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleTranslateFoodProject(proj, projTargetLang)}
-                                      disabled={isTranslatingProject[proj.id]}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 transition-colors cursor-pointer"
-                                      title={isProjTrans ? "View original details" : `Show ${targetProjLangObj?.name} translation`}
-                                    >
-                                      <Languages className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                                      <span>{isProjTrans ? 'Show Original' : 'Show Translation'}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleTranslateFoodProject(proj, projTargetLang, true)}
-                                      disabled={isTranslatingProject[proj.id]}
-                                      className="p-1 rounded-lg bg-white/95 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-                                      title="Re-translate / Refresh translation"
-                                    >
-                                      <RotateCcw className={`w-3.5 h-3.5 ${isTranslatingProject[proj.id] ? 'animate-spin text-purple-600' : ''}`} />
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleTranslateFoodProject(proj, projTargetLang, true)}
-                                    disabled={isTranslatingProject[proj.id]}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                                    title={`Translate food support to ${targetProjLangObj?.name}`}
-                                  >
-                                    {isTranslatingProject[proj.id] ? (
-                                      <>
-                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                        <span>Translating...</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Languages className="w-3.5 h-3.5" />
-                                        <span>Translate</span>
-                                      </>
-                                    )}
-                                  </button>
-                                )}
-                              </div>
-
-                              {isProjTrans && (
-                                <span className="text-[10px] font-bold text-purple-600 dark:text-purple-400 flex items-center gap-1">
-                                  <span>{targetProjLangObj.flag}</span>
-                                  <span>{targetProjLangObj.name}</span>
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Delivery Notes / Thank You quote (Translated or Original) */}
-                            {proj.deliveryNotes && (
-                              <div className="p-3 rounded-xl bg-purple-50/70 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-800/80 text-xs font-medium text-purple-900 dark:text-purple-200 space-y-1">
-                                <span className="font-bold flex items-center gap-1">
-                                  💬 Delivery & Thank You Update {isProjTrans && `(${targetProjLangObj.name})`}:
-                                </span>
-                                <p className="leading-relaxed">
-                                  {isProjTrans && translatedNotes ? translatedNotes : proj.deliveryNotes}
-                                </p>
-                              </div>
-                            )}
+                        {proj.deliveryNotes && (
+                          <div className="p-3 rounded-xl bg-purple-50/70 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-800/80 text-xs font-medium text-purple-900 dark:text-purple-200 space-y-1">
+                            <span className="font-bold flex items-center gap-1">
+                              💬 Delivery & Thank You Update:
+                            </span>
+                            <p className="leading-relaxed">
+                              {proj.deliveryNotes}
+                            </p>
                           </div>
-                        );
-                      })()}
+                        )}
+                      </div>
 
                       {/* GOAL & PROGRESS BAR */}
                       <div className="space-y-2 p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700">

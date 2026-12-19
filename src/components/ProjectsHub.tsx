@@ -55,6 +55,7 @@ import { PROJECT_CATEGORIES, getProjectChronologicalScore } from '../types/proje
 import { INITIAL_ACTOR_PROFILES } from '../data/initialActorProfiles';
 import { JIMMY_SEA_CATALOG, isOldFillerPhotoUrl } from '../data/seaMdlCatalog';
 import { JIMMY_SEA_MUSIC_CATALOG } from '../data/jimmySeaMusicCatalog';
+import { formatAutoAgeBirthDate, getLiveAgeBadgePreview } from '../lib/autoScheduleUtils';
 import {
   subscribeToActorProfiles,
   saveActorProfilesToFirestore,
@@ -1920,23 +1921,6 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
               <span>Artist & Community Profiles</span>
             </span>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-            <span>Translate via:</span>
-            <select
-              value={targetLang}
-              onChange={(e) => {
-                setTargetLang(e.target.value);
-                if (onSelectTranslationLang) onSelectTranslationLang(e.target.value);
-              }}
-              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg px-2 py-0.5 text-xs font-semibold focus:outline-hidden"
-            >
-              {TRANSLATION_LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.flag} {l.name}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
 
         {/* Render Profile Banner Function */}
@@ -1951,7 +1935,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
             const currentRole = (isShowingTranslated && trans?.roleTitle) ? trans.roleTitle : profile.roleTitle;
             const currentHighlight = (isShowingTranslated && trans?.highlightChip) ? trans.highlightChip : profile.highlightChip;
-            const currentBirthDate = (isShowingTranslated && trans?.birthDate) ? trans.birthDate : profile.birthDate;
+            const autoAgedBirthDate = formatAutoAgeBirthDate(profile.birthDate, key);
+            const currentBirthDate = (isShowingTranslated && trans?.birthDate) ? trans.birthDate : autoAgedBirthDate;
             const currentBirthPlace = (isShowingTranslated && trans?.birthPlace) ? trans.birthPlace : profile.birthPlace;
             const currentEducation = (isShowingTranslated && trans?.education) ? trans.education : profile.education;
             const currentStats = (isShowingTranslated && trans?.heightWeight) ? trans.heightWeight : profile.heightWeight;
@@ -2230,79 +2215,6 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                           </span>
                         </div>
                       )}
-                    </div>
-                  </div>
-
-                  {/* TRANSLATE EVERYTHING INSIDE CARD BAR (Select ANY language) */}
-                  <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 shrink-0">
-                        <Languages className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                        <span>Language:</span>
-                      </span>
-                      <select
-                        value={cardLang}
-                        onChange={(e) => {
-                          const newLang = e.target.value;
-                          setActorCardLangs((prev) => ({ ...prev, [key]: newLang }));
-                          if (isShowingTranslated) {
-                            handleTranslateActorCard(key, newLang);
-                          }
-                        }}
-                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg px-2.5 py-1 text-xs font-semibold focus:outline-hidden"
-                      >
-                        {TRANSLATION_LANGUAGES.map((l) => (
-                          <option key={l.code} value={l.code}>
-                            {l.flag} {l.name} ({l.nativeName})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isShowingTranslated && (
-                        <button
-                          type="button"
-                          onClick={() => toggleCardTranslation(key)}
-                          className="px-2.5 py-1 rounded-full text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 flex items-center gap-1 cursor-pointer transition-all"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Original</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isShowingTranslated) {
-                            toggleCardTranslation(key);
-                          } else {
-                            handleTranslateActorCard(key, cardLang);
-                          }
-                        }}
-                        disabled={isTranslating}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black cursor-pointer transition-all ${
-                          isShowingTranslated
-                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
-                            : 'bg-purple-600 hover:bg-purple-700 text-white shadow-xs'
-                        } disabled:opacity-50`}
-                      >
-                        {isTranslating ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Translating...</span>
-                          </>
-                        ) : isShowingTranslated ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                            <span>Translated ({cardLang.toUpperCase()})</span>
-                          </>
-                        ) : (
-                          <>
-                            <Languages className="w-3.5 h-3.5" />
-                            <span>Translate Everything</span>
-                          </>
-                        )}
-                      </button>
                     </div>
                   </div>
 
@@ -2784,32 +2696,6 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
               );
             })()}
 
-            {/* Language Selector for Descriptions */}
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 px-2">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                  <Languages className="w-3 h-3 text-purple-600 dark:text-purple-400" />
-                  <span>Default Project Language</span>
-                </span>
-              </div>
-              <select
-                value={targetLang}
-                onChange={(e) => {
-                  const newLang = e.target.value;
-                  setTargetLang(newLang);
-                  if (onSelectTranslationLang) {
-                    onSelectTranslationLang(newLang);
-                  }
-                }}
-                className="w-full text-xs font-bold px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 text-[#1A3668] dark:text-white border border-slate-200 dark:border-slate-700 cursor-pointer focus:outline-none"
-              >
-                {TRANSLATION_LANGUAGES.map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.flag} {lang.name}
-                  </option>
-                ))}
-              </select>
-            </div>
           </div>
         </aside>
 
@@ -3519,30 +3405,14 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                           );
                         })()}
 
-                        {/* Interactive Language Selector, Card Typography Zoom & Translator Bar */}
-                        <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <Languages className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
-                            <select
-                              value={cardLang}
-                              onChange={(e) => {
-                                const nextLang = e.target.value;
-                                setProjectCardLangs((prev) => ({ ...prev, [proj.id]: nextLang }));
-                                handleTranslateProjectCard(proj.id, nextLang);
-                              }}
-                              className="text-[11px] font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-hidden"
+                        {/* Card Typography Zoom Bar */}
+                        <div className="flex items-center justify-end gap-2">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500">Text Size:</span>
+                            <div
+                              data-no-translate="true"
+                              className="flex items-center bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg p-0.5 shadow-2xs"
                             >
-                              {TRANSLATION_LANGUAGES.map((l) => (
-                                <option key={l.code} value={l.code}>
-                                  {l.flag} {l.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {/* Card-level Font Size Controls */}
-                            <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-0.5 shadow-2xs">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3550,7 +3420,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                                   setProjectCardZoom((prev) => ({ ...prev, [proj.id]: nextZoom }));
                                 }}
                                 className={`px-1.5 py-0.5 rounded text-[10px] font-black cursor-pointer transition-colors ${
-                                  effectiveZoom === 'compact' ? 'bg-purple-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  effectiveZoom === 'compact' ? 'bg-purple-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                                 }`}
                                 title="Smaller text"
                               >
@@ -3562,7 +3432,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                                   setProjectCardZoom((prev) => ({ ...prev, [proj.id]: 'medium' }));
                                 }}
                                 className={`px-1.5 py-0.5 rounded text-[10.5px] font-black cursor-pointer transition-colors ${
-                                  effectiveZoom === 'medium' ? 'bg-purple-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  effectiveZoom === 'medium' ? 'bg-purple-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                                 }`}
                                 title="Default text"
                               >
@@ -3575,42 +3445,13 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                                   setProjectCardZoom((prev) => ({ ...prev, [proj.id]: nextZoom }));
                                 }}
                                 className={`px-1.5 py-0.5 rounded text-[11px] font-black cursor-pointer transition-colors ${
-                                  effectiveZoom === 'large' || effectiveZoom === 'xl' ? 'bg-purple-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  effectiveZoom === 'large' || effectiveZoom === 'xl' ? 'bg-purple-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                                 }`}
                                 title="Larger text"
                               >
                                 A+
                               </button>
                             </div>
-
-                            {cachedFullTrans ? (
-                              <button
-                                type="button"
-                                onClick={() => toggleTranslationView(proj.id)}
-                                className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                                  isShowingTrans
-                                    ? 'bg-purple-600 text-white shadow-2xs'
-                                    : 'bg-purple-100 dark:bg-purple-900/60 text-purple-700 dark:text-purple-300 hover:bg-purple-200 dark:hover:bg-purple-800'
-                                }`}
-                              >
-                                <Languages className="w-3 h-3" />
-                                <span>{isShowingTrans ? 'Original' : cardLang.toUpperCase()}</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleTranslateProjectCard(proj.id, cardLang)}
-                                disabled={isTranslating}
-                                className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white transition-colors cursor-pointer disabled:opacity-50 shadow-2xs"
-                              >
-                                {isTranslating ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Sparkles className="w-3 h-3" />
-                                )}
-                                <span>Translate</span>
-                              </button>
-                            )}
                           </div>
                         </div>
 
@@ -6761,9 +6602,21 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                     value={actorFormBirthDate}
                     onChange={(e) => setActorFormBirthDate(e.target.value)}
                     title={actorFormBirthDate}
-                    placeholder="e.g. August 21, 1994 (Age 30)"
+                    placeholder="e.g. August 21, 1994 (age updates automatically)"
                     className={`w-full ${getModalFactsInputClass()} rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-purple-500 transition-all`}
                   />
+                  {(() => {
+                    const liveAgePreview = getLiveAgeBadgePreview(
+                      actorFormBirthDate,
+                      editingActorProfile?.id
+                    );
+                    if (!liveAgePreview) return null;
+                    return (
+                      <p className="mt-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        ✨ Auto-updating every year: <span className="font-bold">{liveAgePreview}</span>
+                      </p>
+                    );
+                  })()}
                 </div>
 
                 <div>

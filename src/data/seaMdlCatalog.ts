@@ -692,8 +692,8 @@ export const JIMMY_SEA_CATALOG: JimmySeaCatalogItem[] = [
       jimmyRole: 'Lieutenant Pongpuen',
       seaRole: 'Pepper (Sornrak Farlom)',
       director: 'Jojo Tichakorn Phukhaotong',
-      episodeCount: 'TBA',
-      year: 'Dec 19, 2026 – Feb 2027',
+      episodeCount: '10 Episodes',
+      year: 'Dec 19, 2026 – Feb 20, 2027',
       status: 'upcoming',
       platform: 'GMM 25 / YouTube',
       description:

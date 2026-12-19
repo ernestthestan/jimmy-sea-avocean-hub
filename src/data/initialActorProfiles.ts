@@ -12,7 +12,7 @@ export const INITIAL_ACTOR_PROFILES: Record<'jimmy' | 'avocean' | 'sea', ActorPr
       'https://static.wikia.nocookie.net/gmmtv/images/e/e6/Jimmy_Jitaraphol_Potiwihok_GMMTV_2026.png/revision/latest?cb=20260101174330'
     ],
     bannerPhotoUrl: '',
-    birthDate: 'August 21, 1994 (Age 32)',
+    birthDate: 'August 21, 1994',
     birthPlace: 'Bangkok, Thailand',
     education: 'M.D., Faculty of Medicine, Chiang Mai University (Graduated 2020)',
     agency: 'GMMTV',
@@ -77,7 +77,7 @@ export const INITIAL_ACTOR_PROFILES: Record<'jimmy' | 'avocean' | 'sea', ActorPr
       'https://static.wikia.nocookie.net/gmmtv/images/f/f9/Sea_Tawinan_Anukoolprasert_GMMTV_2021.png/revision/latest?cb=20231129211528'
     ],
     bannerPhotoUrl: '',
-    birthDate: 'April 13, 1999 (Age 27)',
+    birthDate: 'April 13, 1999',
     birthPlace: 'Bangkok, Thailand (Songkran Day)',
     education: 'Faculty of Business Administration, Kasetsart University',
     agency: 'GMMTV',
