@@ -7049,31 +7049,60 @@ export default function App() {
             </div>
 
             <div className="flex flex-col gap-4 mt-auto">
-              {/* Venue Section with Google Maps Button */}
-              {ev.location && (
-                <div className="flex flex-col gap-2">
-                  <span className="block text-xs font-bold text-[#475569] dark:text-slate-400 px-1">
-                    Venue
-                  </span>
-                  <div className="bg-slate-50/90 dark:bg-slate-800/90 rounded-[22px] p-4 shadow-2xs border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-3">
-                    <MapPin className="w-4 h-4 text-[#1A3668] dark:text-purple-400 shrink-0" />
-                    <span className="text-sm font-bold text-[#1A3668] dark:text-white tracking-tight">
-                      {ev.location}
-                    </span>
-                  </div>
+              {/* Venue Section with Google Maps Button (hidden for online-only livestreams) */}
+              {ev.location && (() => {
+                const locTrim = ev.location.trim();
+                const isOnlineStreamLocation =
+                  /^(?:online|tba|tbd|to be announced|livestream|live stream|tiktok(?:\s*live)?|youtube(?:\s*live)?|shopee(?:\s*live)?|lazada(?:\s*live)?|instagram(?:\s*live)?|ig\s*live|facebook(?:\s*live)?|fb\s*live|x\s*spaces?|twitter\s*spaces?|zoom|weverse|line\s*voom|v\s*live|gmm25|gmmtv\s*official|oned|iqiyi|wetv|viu|trueid|netflix|ช่องทาง\s*(?:tiktok|youtube|facebook|ig|shopee|lazada|x|line|ออนไลน์)|ทาง\s*(?:youtube|tiktok|facebook|ig|shopee|lazada|ออนไลน์)|ออนไลน์|ไลฟ์)\b/i.test(
+                    locTrim
+                  ) ||
+                  /\b(?:youtube\s*[:：]|tiktok\s*[:：]|youtube\s*live|tiktok\s*live|shopee\s*live|lazada\s*live|ig\s*live|instagram\s*live|facebook\s*live|fb\s*live|online\s*only|livestream\s*only|gmmtv\s*official)\b/i.test(
+                    locTrim
+                  );
 
-                  <a
-                    href={ev.locationUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.location)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ backgroundColor: currentAccent.colorHex }}
-                    className="w-full py-3.5 px-4 rounded-[20px] text-white font-bold text-sm shadow-md flex items-center justify-center gap-2 transition-all cursor-pointer hover:opacity-90"
-                  >
-                    <SocialPlatformIcon platform="google_maps" className="w-4 h-4 shrink-0 rounded-[4px] shadow-2xs" />
-                    <span>Directions in Google Maps</span>
-                  </a>
-                </div>
-              )}
+                if (isOnlineStreamLocation && !ev.locationUrl) {
+                  // If Where to watch links already exist, don't show a duplicate Venue/Google Maps block
+                  if (ev.watchPlatforms && ev.watchPlatforms.length > 0) return null;
+                  return (
+                    <div className="flex flex-col gap-2">
+                      <span className="block text-xs font-bold text-[#475569] dark:text-slate-400 px-1">
+                        Stream / Broadcast
+                      </span>
+                      <div className="bg-slate-50/90 dark:bg-slate-800/90 rounded-[22px] p-4 shadow-2xs border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-3">
+                        <Tv className="w-4 h-4 text-[#1A3668] dark:text-purple-400 shrink-0" />
+                        <span className="text-sm font-bold text-[#1A3668] dark:text-white tracking-tight">
+                          {ev.location}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="flex flex-col gap-2">
+                    <span className="block text-xs font-bold text-[#475569] dark:text-slate-400 px-1">
+                      Venue
+                    </span>
+                    <div className="bg-slate-50/90 dark:bg-slate-800/90 rounded-[22px] p-4 shadow-2xs border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-3">
+                      <MapPin className="w-4 h-4 text-[#1A3668] dark:text-purple-400 shrink-0" />
+                      <span className="text-sm font-bold text-[#1A3668] dark:text-white tracking-tight">
+                        {ev.location}
+                      </span>
+                    </div>
+
+                    <a
+                      href={ev.locationUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.location)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ backgroundColor: currentAccent.colorHex }}
+                      className="w-full py-3.5 px-4 rounded-[20px] text-white font-bold text-sm shadow-md flex items-center justify-center gap-2 transition-all cursor-pointer hover:opacity-90"
+                    >
+                      <SocialPlatformIcon platform="google_maps" className="w-4 h-4 shrink-0 rounded-[4px] shadow-2xs" />
+                      <span>Directions in Google Maps</span>
+                    </a>
+                  </div>
+                );
+              })()}
 
               {/* Where to Watch */}
               {ev.watchPlatforms && ev.watchPlatforms.length > 0 && (

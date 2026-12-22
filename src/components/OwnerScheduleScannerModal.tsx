@@ -526,6 +526,162 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
 
   if (!isOpen) return null;
 
+  const preHydrateXUrlsInBrowser = async (urls: string[]) => {
+    const xStatusRe =
+      /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx)\.com\/([A-Za-z0-9_]{1,30})\/status\/(\d{5,25})(?:[/?#].*)?$/i;
+    const xProfileRe =
+      /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx)\.com\/([A-Za-z0-9_]{1,30})\/?(?:[?#].*)?$/i;
+    const reserved = new Set(['home', 'explore', 'search', 'notifications', 'messages', 'i', 'settings', 'compose', 'intent', 'hashtag', 'login', 'signup', 'tos', 'privacy', 'share']);
+
+    const toBkkDateKey = (raw: unknown): string | undefined => {
+      let ms = NaN;
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 1_000_000_000) {
+        ms = raw > 1e12 ? raw : raw * 1000;
+      } else if (typeof raw === 'string' && raw.trim()) {
+        ms = Date.parse(raw.trim());
+      }
+      if (!Number.isFinite(ms)) return undefined;
+      const bkk = new Date(ms + 7 * 60 * 60 * 1000);
+      return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+    };
+
+    const fetchJsonWithTimeout = async (url: string, ms = 4500): Promise<any | null> => {
+      const controller = new AbortController();
+      const t = window.setTimeout(() => controller.abort(), ms);
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        const txt = await res.text();
+        if (!txt.trim().startsWith('{')) return null;
+        return JSON.parse(txt);
+      } catch {
+        return null;
+      } finally {
+        window.clearTimeout(t);
+      }
+    };
+
+    const hydrated: Array<Record<string, unknown>> = [];
+
+    await Promise.all(
+      urls.map(async (rawU) => {
+        const sm = rawU.trim().match(xStatusRe);
+        if (sm) {
+          const [, user, id] = sm;
+          // Try FxTwitter first, then VxTwitter (both allow CORS *)
+          const fx = await fetchJsonWithTimeout(
+            `https://api.fxtwitter.com/${encodeURIComponent(user)}/status/${encodeURIComponent(id)}`
+          );
+          if (fx?.tweet && typeof fx.tweet === 'object') {
+            const tw = fx.tweet;
+            const screenName = (tw?.author?.screen_name || user).trim();
+            const photos: string[] = [];
+            const pushP = (p?: string) => {
+              if (typeof p === 'string' && /^https?:\/\//i.test(p) && !photos.includes(p)) photos.push(p);
+            };
+            if (Array.isArray(tw?.media?.photos)) tw.media.photos.forEach((p: any) => pushP(p?.url));
+            if (Array.isArray(tw?.media?.all)) {
+              tw.media.all.forEach((it: any) => {
+                if (it?.type === 'photo') pushP(it?.url);
+                else if (it?.type === 'video' && it?.thumbnail_url) pushP(it.thumbnail_url);
+              });
+            }
+            let text =
+              (typeof tw.text === 'string' && tw.text.trim()) ||
+              (typeof tw?.raw_text?.text === 'string' && tw.raw_text.text.trim()) ||
+              '';
+            if (tw?.quote?.text) {
+              const qTxt = String(tw.quote.text).trim();
+              if (qTxt) text = text ? `${text}\n\n[Quoted post]: ${qTxt}` : qTxt;
+              if (Array.isArray(tw.quote?.media?.photos)) {
+                tw.quote.media.photos.forEach((qp: any) => pushP(qp?.url));
+              }
+            }
+            if (text || photos.length > 0) {
+              hydrated.push({
+                sourceUrl: `https://x.com/${screenName}/status/${id}`,
+                authorHandle: screenName.toLowerCase(),
+                authorName: tw?.author?.name || undefined,
+                authorAvatarUrl: tw?.author?.avatar_url || undefined,
+                authorBannerUrl: tw?.author?.banner_url || undefined,
+                postedDateBkk: toBkkDateKey(tw.created_at || tw.created_timestamp),
+                combinedText: text,
+                allPhotos: photos,
+              });
+              return;
+            }
+          }
+
+          const vx = await fetchJsonWithTimeout(
+            `https://api.vxtwitter.com/${encodeURIComponent(user)}/status/${encodeURIComponent(id)}`
+          );
+          if (vx && (typeof vx.text === 'string' || Array.isArray(vx.mediaURLs))) {
+            const screenName = (vx.user_screen_name || user).trim();
+            const photos: string[] = [];
+            const pushP = (p?: string) => {
+              if (typeof p === 'string' && /^https?:\/\//i.test(p) && !/\.mp4(?:\?|$)/i.test(p) && !photos.includes(p)) {
+                photos.push(p);
+              }
+            };
+            if (Array.isArray(vx.media_extended)) {
+              vx.media_extended.forEach((it: any) => {
+                if (it?.type === 'image') pushP(it?.url);
+                else if (it?.thumbnail_url) pushP(it.thumbnail_url);
+              });
+            }
+            if (Array.isArray(vx.mediaURLs)) vx.mediaURLs.forEach((u: any) => pushP(u));
+            let text = typeof vx.text === 'string' ? vx.text.trim() : '';
+            if (vx.qrt?.text) {
+              const qTxt = String(vx.qrt.text).trim();
+              if (qTxt) text = text ? `${text}\n\n[Quoted post]: ${qTxt}` : qTxt;
+              if (Array.isArray(vx.qrt?.mediaURLs)) vx.qrt.mediaURLs.forEach((u: any) => pushP(u));
+            }
+            if (text || photos.length > 0) {
+              hydrated.push({
+                sourceUrl: `https://x.com/${screenName}/status/${id}`,
+                authorHandle: screenName.toLowerCase(),
+                authorName: vx.user_name || undefined,
+                authorAvatarUrl: vx.user_profile_image_url || undefined,
+                postedDateBkk: toBkkDateKey(vx.date_epoch || vx.date),
+                combinedText: text,
+                allPhotos: photos,
+              });
+            }
+          }
+          return;
+        }
+
+        const pm = rawU.trim().match(xProfileRe);
+        if (pm && !reserved.has(pm[1].toLowerCase())) {
+          const handle = pm[1];
+          const fx = await fetchJsonWithTimeout(`https://api.fxtwitter.com/${encodeURIComponent(handle)}`);
+          if (fx?.user && typeof fx.user === 'object') {
+            const u = fx.user;
+            const screenName = (u.screen_name || handle).trim();
+            const bio = typeof u.description === 'string' ? u.description.trim() : '';
+            const web = typeof u?.website?.url === 'string' ? u.website.url.trim() : '';
+            const combinedText = [bio, web ? `Website: ${web}` : ''].filter(Boolean).join('\n\n');
+            hydrated.push({
+              sourceUrl: `https://x.com/${screenName}`,
+              authorHandle: screenName.toLowerCase(),
+              authorName: u.name || screenName,
+              authorAvatarUrl: u.avatar_url || undefined,
+              authorBannerUrl: u.banner_url || undefined,
+              combinedText,
+              allPhotos: [],
+            });
+          }
+        }
+      })
+    );
+
+    return hydrated;
+  };
+
   const handleRunScan = async () => {
     if (!ownerEmail || !ownerPassword) {
       setScanError('Please sign out and sign back in as Owner to refresh your secure session before scanning.');
@@ -541,12 +697,15 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
     setScanError('');
 
     try {
+      const clientHydratedThreads = await preHydrateXUrlsInBrowser(parsedSourceUrls);
+
       const payload: Record<string, unknown> = {
         ownerEmail,
         ownerPassword,
         targetSection: activeSection,
         sourceUrls: parsedSourceUrls,
         combineIntoSingle: parsedSourceUrls.length > 1 ? combineIntoSingle : false,
+        ...(clientHydratedThreads.length > 0 ? { clientHydratedThreads } : {}),
       };
 
       if (activeSection === 'schedules') {

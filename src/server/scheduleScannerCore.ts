@@ -211,10 +211,10 @@ interface HydratedSocialThread {
 }
 
 const X_STATUS_URL_REGEX =
-  /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/([A-Za-z0-9_]{1,30})\/status\/(\d{5,25})(?:[/?#].*)?$/i;
+  /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx)\.com\/([A-Za-z0-9_]{1,30})\/status\/(\d{5,25})(?:[/?#].*)?$/i;
 
 const X_PROFILE_URL_REGEX =
-  /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/([A-Za-z0-9_]{1,30})\/?(?:[?#].*)?$/i;
+  /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx)\.com\/([A-Za-z0-9_]{1,30})\/?(?:[?#].*)?$/i;
 
 const X_RESERVED_PATHS = new Set([
   'home',
@@ -308,6 +308,20 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&amp;/g, '&');
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function resolveAllowlistedShortLink(rawShortUrl: string): Promise<string | null> {
   const safe = sanitizePublicWebUrl(rawShortUrl);
   if (!safe) return null;
@@ -316,12 +330,15 @@ async function resolveAllowlistedShortLink(rawShortUrl: string): Promise<string 
     if (!ALLOWLISTED_SHORTENER_HOSTS.has(parsed.hostname.toLowerCase())) {
       return null;
     }
-    const resp = await fetch(parsed.toString(), {
-      method: 'GET',
-      redirect: 'manual',
-      headers: { 'User-Agent': 'aistudio-build' },
-      signal: AbortSignal.timeout(4000),
-    });
+    const resp = await fetchWithTimeout(
+      parsed.toString(),
+      {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': 'JimmySeaHub/1.0' },
+      },
+      4000
+    );
     const loc = resp.headers.get('location');
     if (!loc) return null;
     let candidate = sanitizePublicWebUrl(loc);
@@ -374,11 +391,14 @@ async function hydrateYouTubeVideo(rawUrl: string): Promise<HydratedSocialThread
   const thumbHq = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
 
   try {
-    const resp = await fetch(oembedUrl, {
-      method: 'GET',
-      headers: { 'User-Agent': 'aistudio-build' },
-      signal: AbortSignal.timeout(6000),
-    });
+    const resp = await fetchWithTimeout(
+      oembedUrl,
+      {
+        method: 'GET',
+        headers: { 'User-Agent': 'JimmySeaHub/1.0' },
+      },
+      6000
+    );
     if (!resp.ok) return null;
     const json = (await resp.json()) as any;
     const title = typeof json?.title === 'string' ? json.title.trim() : '';
@@ -404,6 +424,298 @@ async function hydrateYouTubeVideo(rawUrl: string): Promise<HydratedSocialThread
   }
 }
 
+interface NormalizedXTweet {
+  id: string;
+  screenName: string;
+  authorName?: string;
+  authorAvatarUrl?: string;
+  authorBannerUrl?: string;
+  postedDateBkk?: string;
+  text: string;
+  photos: string[];
+  parentId?: string | null;
+  parentUser?: string | null;
+}
+
+function parseDateToBangkokKey(rawDate: unknown): string | undefined {
+  if (typeof rawDate === 'number' && Number.isFinite(rawDate) && rawDate > 1_000_000_000) {
+    const ms = rawDate > 1e12 ? rawDate : rawDate * 1000;
+    const bkk = new Date(ms + 7 * 60 * 60 * 1000);
+    return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+  }
+  if (typeof rawDate === 'string' && rawDate.trim()) {
+    const parsedMs = Date.parse(rawDate.trim());
+    if (Number.isFinite(parsedMs)) {
+      const bkk = new Date(parsedMs + 7 * 60 * 60 * 1000);
+      return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+    }
+  }
+  return undefined;
+}
+
+async function fetchSingleXTweetWithFallbacks(
+  user: string,
+  id: string
+): Promise<NormalizedXTweet | null> {
+  const pushUniquePhoto = (arr: string[], u: unknown) => {
+    const clean = sanitizePublicWebUrl(u);
+    if (clean && !arr.includes(clean)) arr.push(clean);
+  };
+
+  // Tier 1: FxTwitter JSON API
+  try {
+    const fxUrl = `https://api.fxtwitter.com/${encodeURIComponent(user)}/status/${encodeURIComponent(id)}`;
+    const resp = await fetchWithTimeout(
+      fxUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'JimmySeaHub/1.0 (+https://fxtwitter.com)',
+          Accept: 'application/json',
+        },
+      },
+      9000
+    );
+    if (resp.ok) {
+      const textBody = await resp.text();
+      if (textBody.trim().startsWith('{')) {
+        const json = JSON.parse(textBody) as any;
+        const tweet = json?.tweet;
+        if (tweet && typeof tweet === 'object') {
+          const screenName =
+            typeof tweet?.author?.screen_name === 'string' && tweet.author.screen_name.trim()
+              ? tweet.author.screen_name.trim()
+              : user;
+          const photos: string[] = [];
+          if (Array.isArray(tweet?.media?.photos)) {
+            for (const p of tweet.media.photos) pushUniquePhoto(photos, p?.url);
+          }
+          if (Array.isArray(tweet?.media?.all)) {
+            for (const item of tweet.media.all) {
+              if (item?.type === 'photo') pushUniquePhoto(photos, item?.url);
+              else if (item?.type === 'video' && item?.thumbnail_url) pushUniquePhoto(photos, item.thumbnail_url);
+            }
+          }
+          let tweetText =
+            (typeof tweet.text === 'string' && tweet.text.trim()) ||
+            (typeof tweet?.raw_text?.text === 'string' && tweet.raw_text.text.trim()) ||
+            (typeof tweet?.article?.preview_text === 'string' && tweet.article.preview_text.trim()) ||
+            '';
+          if (tweet?.quote && typeof tweet.quote === 'object') {
+            const qText = typeof tweet.quote.text === 'string' ? tweet.quote.text.trim() : '';
+            if (qText) {
+              tweetText = tweetText ? `${tweetText}\n\n[Quoted post]: ${qText}` : qText;
+            }
+            if (Array.isArray(tweet.quote?.media?.photos)) {
+              for (const qp of tweet.quote.media.photos) pushUniquePhoto(photos, qp?.url);
+            }
+          }
+          const parentId =
+            typeof tweet.replying_to_status === 'string' && /^\d{5,25}$/.test(tweet.replying_to_status)
+              ? tweet.replying_to_status
+              : null;
+          const parentUser =
+            typeof tweet.replying_to === 'string' && /^[A-Za-z0-9_]{1,30}$/.test(tweet.replying_to)
+              ? tweet.replying_to
+              : screenName;
+          return {
+            id,
+            screenName,
+            authorName: typeof tweet?.author?.name === 'string' ? tweet.author.name.trim() : undefined,
+            authorAvatarUrl: upgradeXAvatarUrl(tweet?.author?.avatar_url),
+            authorBannerUrl: upgradeXBannerUrl(tweet?.author?.banner_url),
+            postedDateBkk: parseDateToBangkokKey(tweet.created_at || tweet.created_timestamp),
+            text: tweetText,
+            photos,
+            parentId,
+            parentUser,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to Tier 2
+  }
+
+  // Tier 2: VxTwitter JSON API (independent backend)
+  try {
+    const vxUrl = `https://api.vxtwitter.com/${encodeURIComponent(user)}/status/${encodeURIComponent(id)}`;
+    const resp = await fetchWithTimeout(
+      vxUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'JimmySeaHub/1.0',
+          Accept: 'application/json',
+        },
+      },
+      9000
+    );
+    if (resp.ok) {
+      const textBody = await resp.text();
+      if (textBody.trim().startsWith('{')) {
+        const vx = JSON.parse(textBody) as any;
+        if (vx && typeof vx === 'object' && (typeof vx.text === 'string' || Array.isArray(vx.mediaURLs))) {
+          const screenName =
+            typeof vx.user_screen_name === 'string' && vx.user_screen_name.trim()
+              ? vx.user_screen_name.trim()
+              : user;
+          const photos: string[] = [];
+          if (Array.isArray(vx.media_extended)) {
+            for (const item of vx.media_extended) {
+              if (item?.type === 'image') pushUniquePhoto(photos, item?.url);
+              else if (item?.thumbnail_url) pushUniquePhoto(photos, item.thumbnail_url);
+            }
+          }
+          if (Array.isArray(vx.mediaURLs)) {
+            for (const mu of vx.mediaURLs) {
+              if (typeof mu === 'string' && !/\.mp4(?:\?|$)/i.test(mu)) {
+                pushUniquePhoto(photos, mu);
+              }
+            }
+          }
+          let tweetText = typeof vx.text === 'string' ? vx.text.trim() : '';
+          if (vx.qrt && typeof vx.qrt === 'object') {
+            const qText = typeof vx.qrt.text === 'string' ? vx.qrt.text.trim() : '';
+            if (qText) {
+              tweetText = tweetText ? `${tweetText}\n\n[Quoted post]: ${qText}` : qText;
+            }
+            if (Array.isArray(vx.qrt.mediaURLs)) {
+              for (const qm of vx.qrt.mediaURLs) {
+                if (typeof qm === 'string' && !/\.mp4(?:\?|$)/i.test(qm)) pushUniquePhoto(photos, qm);
+              }
+            }
+          }
+          const parentId =
+            typeof vx.replyingToID === 'string' && /^\d{5,25}$/.test(vx.replyingToID)
+              ? vx.replyingToID
+              : null;
+          const parentUser =
+            typeof vx.replyingTo === 'string' && /^[A-Za-z0-9_]{1,30}$/.test(vx.replyingTo)
+              ? vx.replyingTo
+              : screenName;
+          return {
+            id,
+            screenName,
+            authorName: typeof vx.user_name === 'string' ? vx.user_name.trim() : undefined,
+            authorAvatarUrl: upgradeXAvatarUrl(vx.user_profile_image_url),
+            postedDateBkk: parseDateToBangkokKey(vx.date_epoch || vx.date),
+            text: tweetText,
+            photos,
+            parentId,
+            parentUser,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to Tier 3
+  }
+
+  // Tier 3: FxTwitter OpenGraph HTML tags (Discordbot UA)
+  try {
+    const ogUrl = `https://fxtwitter.com/${encodeURIComponent(user)}/status/${encodeURIComponent(id)}`;
+    const resp = await fetchWithTimeout(
+      ogUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'Discordbot/2.0 (+https://discordapp.com)',
+          Accept: 'text/html',
+        },
+      },
+      7000
+    );
+    if (resp.ok) {
+      const html = (await resp.text()).slice(0, 60000);
+      const getMeta = (prop: string): string => {
+        const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']`, 'i');
+        const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${prop}["']`, 'i');
+        return decodeHtmlEntities(html.match(re1)?.[1] || html.match(re2)?.[1] || '').trim();
+      };
+      const ogDesc = getMeta('og:description') || getMeta('twitter:description');
+      const ogTitle = getMeta('og:title') || getMeta('twitter:title');
+      const ogImg = getMeta('og:image') || getMeta('twitter:image');
+      const photos: string[] = [];
+      if (ogImg && !/fxtwitter\.com|favicon/i.test(ogImg)) pushUniquePhoto(photos, ogImg);
+      if (ogDesc || photos.length > 0) {
+        const handleMatch = ogTitle.match(/\(@([A-Za-z0-9_]{1,30})\)/);
+        const screenName = handleMatch?.[1] || user;
+        const authorName = ogTitle.replace(/\s*\(@[A-Za-z0-9_]+\).*$/, '').trim() || undefined;
+        return {
+          id,
+          screenName,
+          authorName,
+          text: ogDesc,
+          photos,
+          parentId: null,
+          parentUser: null,
+        };
+      }
+    }
+  } catch {
+    // Fall through to Tier 4
+  }
+
+  // Tier 4: Official Twitter/X oEmbed API (never depends on third-party CF Workers)
+  try {
+    const canonicalTweetUrl = `https://x.com/${encodeURIComponent(user)}/status/${encodeURIComponent(id)}`;
+    const oembedUrl = `https://publish.twitter.com/oembed?url=${encodeURIComponent(canonicalTweetUrl)}&omit_script=true`;
+    const resp = await fetchWithTimeout(
+      oembedUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'JimmySeaHub/1.0',
+          Accept: 'application/json',
+        },
+      },
+      8000
+    );
+    if (resp.ok) {
+      const json = (await resp.json()) as any;
+      const rawHtml = typeof json?.html === 'string' ? json.html : '';
+      const pMatch = rawHtml.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+      const cleanText = pMatch?.[1]
+        ? decodeHtmlEntities(
+            pMatch[1]
+              .replace(/<br\s*\/?>/gi, '\n')
+              .replace(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+                const innerText = inner.replace(/<[^>]+>/g, '').trim();
+                if (/^(?:#|@)/.test(innerText)) return innerText;
+                if (/pic\.twitter\.com|pic\.x\.com/i.test(innerText)) return '';
+                if (/^https?:\/\//i.test(innerText)) return innerText;
+                return href || innerText;
+              })
+              .replace(/<[^>]+>/g, '')
+          )
+            .replace(/\n{3,}/g, '\n\n')
+            .trim()
+        : '';
+      if (cleanText) {
+        const authorUrl = typeof json?.author_url === 'string' ? json.author_url : '';
+        const authorHandleFromUrl = authorUrl.match(/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,30})/i)?.[1];
+        const dateLinkMatch = rawHtml.match(/<\/p>[\s\S]*?<a[^>]*>([^<]+)<\/a>\s*<\/blockquote>/i);
+        const postedDateBkk = dateLinkMatch?.[1] ? parseDateToBangkokKey(dateLinkMatch[1]) : undefined;
+        return {
+          id,
+          screenName: authorHandleFromUrl || user,
+          authorName: typeof json?.author_name === 'string' ? json.author_name.trim() : undefined,
+          postedDateBkk,
+          text: cleanText,
+          photos: [],
+          parentId: null,
+          parentUser: null,
+        };
+      }
+    }
+  } catch {
+    // All tiers failed
+  }
+
+  return null;
+}
+
 async function hydrateXStatusThread(rawUrl: string): Promise<HydratedSocialThread | null> {
   const match = rawUrl.trim().match(X_STATUS_URL_REGEX);
   if (!match) return null;
@@ -421,93 +733,33 @@ async function hydrateXStatusThread(rawUrl: string): Promise<HydratedSocialThrea
 
   for (let depth = 0; depth < 5 && currentId && !visitedIds.has(currentId); depth++) {
     visitedIds.add(currentId);
-    const apiUrl = `https://api.fxtwitter.com/${encodeURIComponent(currentUser)}/status/${encodeURIComponent(currentId)}`;
-    try {
-      const resp = await fetch(apiUrl, {
-        method: 'GET',
-        headers: { 'User-Agent': 'aistudio-build' },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!resp.ok) break;
-      const json = (await resp.json()) as any;
-      const tweet = json?.tweet;
-      if (!tweet || typeof tweet !== 'object') break;
+    const tweet = await fetchSingleXTweetWithFallbacks(currentUser, currentId);
+    if (!tweet) break;
 
-      const screenName =
-        typeof tweet?.author?.screen_name === 'string' && tweet.author.screen_name.trim()
-          ? tweet.author.screen_name.trim()
-          : currentUser;
-      if (depth === 0) {
-        rootAuthorLower = screenName.toLowerCase();
-        if (typeof tweet?.author?.name === 'string' && tweet.author.name.trim()) {
-          authorName = tweet.author.name.trim();
-        }
-        authorAvatarUrl = upgradeXAvatarUrl(tweet?.author?.avatar_url);
-        authorBannerUrl = upgradeXBannerUrl(tweet?.author?.banner_url);
-        if (typeof tweet.created_at === 'string' && tweet.created_at.trim()) {
-          const parsedMs = Date.parse(tweet.created_at);
-          if (Number.isFinite(parsedMs)) {
-            const bkk = new Date(parsedMs + 7 * 60 * 60 * 1000);
-            postedDateBkk = `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
-          }
-        }
-      } else if (screenName.toLowerCase() !== rootAuthorLower) {
-        break;
-      }
-
-      const tweetPhotos: string[] = [];
-      const pushPhoto = (u: unknown) => {
-        const clean = sanitizePublicWebUrl(u);
-        if (clean && !tweetPhotos.includes(clean)) tweetPhotos.push(clean);
-      };
-
-      if (Array.isArray(tweet?.media?.photos)) {
-        for (const p of tweet.media.photos) pushPhoto(p?.url);
-      }
-      if (Array.isArray(tweet?.media?.all)) {
-        for (const item of tweet.media.all) {
-          if (item?.type === 'photo') pushPhoto(item?.url);
-          else if (item?.type === 'video' && item?.thumbnail_url) pushPhoto(item.thumbnail_url);
-        }
-      }
-
-      let tweetText = typeof tweet.text === 'string' ? tweet.text.trim() : '';
-
-      if (tweet?.quote && typeof tweet.quote === 'object') {
-        const qText = typeof tweet.quote.text === 'string' ? tweet.quote.text.trim() : '';
-        if (qText) {
-          tweetText = tweetText ? `${tweetText}\n\n[Quoted post]: ${qText}` : qText;
-        }
-        if (Array.isArray(tweet.quote?.media?.photos)) {
-          for (const qp of tweet.quote.media.photos) pushPhoto(qp?.url);
-        }
-      }
-
-      const canonicalUrl = `https://x.com/${screenName}/status/${currentId}`;
-      parts.unshift({
-        id: currentId,
-        url: canonicalUrl,
-        text: tweetText,
-        photos: tweetPhotos,
-      });
-
-      const parentId =
-        typeof tweet.replying_to_status === 'string' && /^\d{5,25}$/.test(tweet.replying_to_status)
-          ? tweet.replying_to_status
-          : null;
-      const parentUser =
-        typeof tweet.replying_to === 'string' && /^[A-Za-z0-9_]{1,30}$/.test(tweet.replying_to)
-          ? tweet.replying_to
-          : screenName;
-
-      if (parentId && parentUser.toLowerCase() === rootAuthorLower) {
-        currentId = parentId;
-        currentUser = parentUser;
-      } else {
-        currentId = null;
-      }
-    } catch {
+    const screenName = tweet.screenName || currentUser;
+    if (depth === 0) {
+      rootAuthorLower = screenName.toLowerCase();
+      if (tweet.authorName) authorName = tweet.authorName;
+      authorAvatarUrl = tweet.authorAvatarUrl;
+      authorBannerUrl = tweet.authorBannerUrl;
+      postedDateBkk = tweet.postedDateBkk;
+    } else if (screenName.toLowerCase() !== rootAuthorLower) {
       break;
+    }
+
+    const canonicalUrl = `https://x.com/${screenName}/status/${currentId}`;
+    parts.unshift({
+      id: currentId,
+      url: canonicalUrl,
+      text: tweet.text,
+      photos: tweet.photos,
+    });
+
+    if (tweet.parentId && (tweet.parentUser || screenName).toLowerCase() === rootAuthorLower) {
+      currentId = tweet.parentId;
+      currentUser = tweet.parentUser || screenName;
+    } else {
+      currentId = null;
     }
   }
 
@@ -546,45 +798,101 @@ async function hydrateXProfile(rawUrl: string): Promise<HydratedSocialThread | n
   const handle = extractXProfileHandle(rawUrl);
   if (!handle) return null;
 
-  const apiUrl = `https://api.fxtwitter.com/${encodeURIComponent(handle)}`;
+  // Tier 1: FxTwitter user JSON API
   try {
-    const resp = await fetch(apiUrl, {
-      method: 'GET',
-      headers: { 'User-Agent': 'aistudio-build' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!resp.ok) return null;
-    const json = (await resp.json()) as any;
-    const user = json?.user;
-    if (!user || typeof user !== 'object') return null;
+    const apiUrl = `https://api.fxtwitter.com/${encodeURIComponent(handle)}`;
+    const resp = await fetchWithTimeout(
+      apiUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'JimmySeaHub/1.0 (+https://fxtwitter.com)',
+          Accept: 'application/json',
+        },
+      },
+      9000
+    );
+    if (resp.ok) {
+      const textBody = await resp.text();
+      if (textBody.trim().startsWith('{')) {
+        const json = JSON.parse(textBody) as any;
+        const user = json?.user;
+        if (user && typeof user === 'object') {
+          const screenName =
+            typeof user.screen_name === 'string' && user.screen_name.trim()
+              ? user.screen_name.trim()
+              : handle;
+          const authorName = typeof user.name === 'string' && user.name.trim() ? user.name.trim() : screenName;
+          const authorAvatarUrl = upgradeXAvatarUrl(user.avatar_url);
+          const authorBannerUrl = upgradeXBannerUrl(user.banner_url);
+          const bio = typeof user.description === 'string' ? user.description.trim() : '';
+          const websiteUrl = sanitizePublicWebUrl(user?.website?.url);
+          const canonicalUrl = `https://x.com/${screenName}`;
+          const combinedText = [bio, websiteUrl ? `Website: ${websiteUrl}` : ''].filter(Boolean).join('\n\n');
 
-    const screenName =
-      typeof user.screen_name === 'string' && user.screen_name.trim()
-        ? user.screen_name.trim()
-        : handle;
-    const authorName = typeof user.name === 'string' && user.name.trim() ? user.name.trim() : screenName;
-    const authorAvatarUrl = upgradeXAvatarUrl(user.avatar_url);
-    const authorBannerUrl = upgradeXBannerUrl(user.banner_url);
-    const bio = typeof user.description === 'string' ? user.description.trim() : '';
-    const websiteUrl = sanitizePublicWebUrl(user?.website?.url);
-    const canonicalUrl = `https://x.com/${screenName}`;
-    const combinedText = [bio, websiteUrl ? `Website: ${websiteUrl}` : ''].filter(Boolean).join('\n\n');
-
-    return {
-      sourceUrl: canonicalUrl,
-      platform: 'x',
-      authorHandle: screenName.toLowerCase(),
-      authorName,
-      ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
-      ...(authorBannerUrl ? { authorBannerUrl } : {}),
-      pageTitle: authorName,
-      parts: [{ url: canonicalUrl, text: combinedText, photos: [] }],
-      allPhotos: [],
-      combinedText,
-    };
+          return {
+            sourceUrl: canonicalUrl,
+            platform: 'x',
+            authorHandle: screenName.toLowerCase(),
+            authorName,
+            ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
+            ...(authorBannerUrl ? { authorBannerUrl } : {}),
+            pageTitle: authorName,
+            parts: [{ url: canonicalUrl, text: combinedText, photos: [] }],
+            allPhotos: [],
+            combinedText,
+          };
+        }
+      }
+    }
   } catch {
-    return null;
+    // Fall through to Tier 2
   }
+
+  // Tier 2: FxTwitter profile OpenGraph HTML
+  try {
+    const ogResp = await fetchWithTimeout(
+      `https://fxtwitter.com/${encodeURIComponent(handle)}`,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'Discordbot/2.0 (+https://discordapp.com)',
+          Accept: 'text/html',
+        },
+      },
+      7000
+    );
+    if (ogResp.ok) {
+      const html = (await ogResp.text()).slice(0, 60000);
+      const getMeta = (prop: string): string => {
+        const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']`, 'i');
+        const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${prop}["']`, 'i');
+        return decodeHtmlEntities(html.match(re1)?.[1] || html.match(re2)?.[1] || '').trim();
+      };
+      const ogTitle = getMeta('og:title') || handle;
+      const ogDesc = getMeta('og:description');
+      const ogImg = upgradeXAvatarUrl(getMeta('og:image'));
+      if (ogDesc || ogImg) {
+        const authorName = ogTitle.replace(/\s*\(@[A-Za-z0-9_]+\).*$/, '').trim() || handle;
+        const canonicalUrl = `https://x.com/${handle}`;
+        return {
+          sourceUrl: canonicalUrl,
+          platform: 'x',
+          authorHandle: handle.toLowerCase(),
+          authorName,
+          ...(ogImg ? { authorAvatarUrl: ogImg } : {}),
+          pageTitle: authorName,
+          parts: [{ url: canonicalUrl, text: ogDesc, photos: [] }],
+          allPhotos: [],
+          combinedText: ogDesc,
+        };
+      }
+    }
+  } catch {
+    // Fall through
+  }
+
+  return null;
 }
 
 async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThread | null> {
@@ -616,14 +924,17 @@ async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThrea
   };
 
   try {
-    const resp = await fetch(embedUrl, {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'curl/8.0',
-        'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+    const resp = await fetchWithTimeout(
+      embedUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'curl/8.0',
+          'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+        },
       },
-      signal: AbortSignal.timeout(8000),
-    });
+      8000
+    );
     if (resp.ok) {
       const html = await resp.text();
 
@@ -682,14 +993,17 @@ async function hydrateInstagramPost(rawUrl: string): Promise<HydratedSocialThrea
 
   if (!captionText || photos.length === 0 || !postedDateBkk) {
     try {
-      const resp = await fetch(canonicalUrl, {
-        method: 'GET',
-        headers: {
-          'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
-          'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+      const resp = await fetchWithTimeout(
+        canonicalUrl,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+            'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+          },
         },
-        signal: AbortSignal.timeout(8000),
-      });
+        8000
+      );
       if (resp.ok) {
         const html = await resp.text();
         const ogDesc =
@@ -768,15 +1082,18 @@ async function hydrateGenericWebPage(rawUrl: string): Promise<HydratedSocialThre
 
   const fetchHtmlWithUA = async (ua: string): Promise<string | null> => {
     try {
-      const resp = await fetch(safeUrl, {
-        method: 'GET',
-        redirect: 'follow',
-        headers: {
-          'User-Agent': ua,
-          'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+      const resp = await fetchWithTimeout(
+        safeUrl,
+        {
+          method: 'GET',
+          redirect: 'follow',
+          headers: {
+            'User-Agent': ua,
+            'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+          },
         },
-        signal: AbortSignal.timeout(8000),
-      });
+        8000
+      );
       if (!resp.ok) return null;
       const contentType = resp.headers.get('content-type') || '';
       if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) return null;
@@ -1192,7 +1509,7 @@ function detectMembersFromText(text: string, authorHandle: string): string[] {
   const members: string[] = [];
 
   const hasJimmySea =
-    /jimmysea|จิมมี่ซี|จิมซี|#js\b/i.test(combined);
+    /jimmysea|จิมมี่ซี|จิมซี|#js\b|โปรดอยู่ในความคุ้มครองของป้องปืน|alwayssaveyou|i\s*will\s*(?:always\s*)?save\s*you/i.test(combined);
   const hasJimmy =
     hasJimmySea ||
     /jimmyyjp|jitaraphol|\bjimmy\b|จิมมี่|จิตรพล|หมอจิม/i.test(combined);
@@ -1268,13 +1585,17 @@ function detectScheduleCategory(text: string, platform: HydratedSocialThread['pl
 }
 
 const ONLINE_ONLY_LOCATION_REGEX =
-  /^(?:online|tba|tbd|to be announced|livestream|live stream|tiktok(?:\s*live)?|youtube(?:\s*live)?|shopee(?:\s*live)?|lazada(?:\s*live)?|instagram(?:\s*live)?|ig\s*live|facebook(?:\s*live)?|fb\s*live|x\s*spaces?|twitter\s*spaces?|zoom|weverse|line\s*voom|v\s*live|ช่องทาง\s*(?:tiktok|youtube|facebook|ig|shopee|lazada|x|line|ออนไลน์)|ออนไลน์|ไลฟ์)\b/i;
+  /^(?:online|tba|tbd|to be announced|livestream|live stream|live\s*broadcast|tiktok(?:\s*live)?|youtube(?:\s*live)?|shopee(?:\s*live)?|lazada(?:\s*live)?|instagram(?:\s*live)?|ig\s*live|facebook(?:\s*live)?|fb\s*live|x\s*spaces?|twitter\s*spaces?|zoom|weverse|line\s*voom|v\s*live|gmm25|gmmtv\s*official|oned|iqiyi|wetv|viu|trueid|netflix|ช่องทาง\s*(?:tiktok|youtube|facebook|ig|shopee|lazada|x|line|ออนไลน์)|ทาง\s*(?:youtube|tiktok|facebook|ig|shopee|lazada|ออนไลน์)|ออนไลน์|ไลฟ์)\b/i;
 
 function isOnlineOnlyLocation(location: string): boolean {
   const trimmed = location.trim();
   if (!trimmed || trimmed.length < 2) return true;
   if (ONLINE_ONLY_LOCATION_REGEX.test(trimmed)) return true;
-  if (/\b(?:tiktok\s*live|youtube\s*live|shopee\s*live|lazada\s*live|ig\s*live|facebook\s*live|online\s*only|livestream\s*only)\b/i.test(trimmed)) {
+  if (
+    /\b(?:tiktok\s*live|youtube\s*live|youtube\s*[:：]|tiktok\s*[:：]|shopee\s*live|lazada\s*live|ig\s*live|instagram\s*live|facebook\s*live|fb\s*live|online\s*only|livestream\s*only|gmmtv\s*official)\b/i.test(
+      trimmed
+    )
+  ) {
     return true;
   }
   return false;
@@ -1408,11 +1729,8 @@ function extractLocationInfo(
     }
   }
 
-  if (!location) {
-    const channelMatch = text.match(/(?:ทาง|via|watch\s+on|live\s+on)\s*(YouTube\s*[:：]?\s*[^\n#]+|TikTok\s*[:：]?\s*[^\n#]+|Shopee\s*Live[^\n#]*|Lazada\s*Live[^\n#]*|Facebook\s*[:：]?\s*[^\n#]+|GMM25[^\n#]*)/i);
-    if (channelMatch?.[1]) {
-      location = channelMatch[1].replace(/https?:\/\/\S+/g, '').trim().slice(0, 100);
-    }
+  if (location && isOnlineOnlyLocation(location)) {
+    location = '';
   }
 
   if (location && !locationUrl && !isOnlineOnlyLocation(location)) {
@@ -1481,10 +1799,15 @@ function extractWatchPlatforms(
     }
   }
 
-  // Recognize explicit YouTube GMMTV Official mentions when no direct link is in the tweet
+  // Recognize explicit YouTube GMMTV Official & TikTok GMMTV mentions when no direct link is in the tweet
   if (!platforms.some((p) => p.platform === 'YouTube')) {
     if (/youtube\s*[:：\-]?\s*gmmtv\s*official/i.test(text)) {
       pushPlat('GMMTV Official (YouTube)', 'YouTube', 'https://www.youtube.com/@gmmtv');
+    }
+  }
+  if (!platforms.some((p) => p.platform === 'TikTok Live' || p.platform === 'TikTok')) {
+    if (/tiktok\s*[:：\-]?\s*gmmtv\b/i.test(text)) {
+      pushPlat('GMMTV (TikTok)', 'TikTok Live', 'https://www.tiktok.com/@gmmtv');
     }
   }
 
@@ -2483,6 +2806,7 @@ export async function runOwnerScheduleScan(
       existingFanClubs = [],
       sourceUrls = [],
       combineIntoSingle = false,
+      clientHydratedThreads = [],
     } = body || {};
 
     const safeTargetSection: ScannerTargetSection =
@@ -2531,6 +2855,69 @@ export async function runOwnerScheduleScan(
       };
     }
 
+    // Sanitize optional browser-side pre-hydrated X/Twitter fallback threads (used when edge workers cannot reach fxtwitter/vxtwitter)
+    const clientThreadByKey = new Map<string, HydratedSocialThread>();
+    if (Array.isArray(clientHydratedThreads)) {
+      for (const rawTh of clientHydratedThreads.slice(0, 8)) {
+        if (!rawTh || typeof rawTh !== 'object') continue;
+        const safeSource = sanitizePublicWebUrl((rawTh as any).sourceUrl);
+        if (!safeSource) continue;
+        const statusId = extractXStatusId(safeSource);
+        const profileHandle = statusId ? null : extractXProfileHandle(safeSource);
+        if (!statusId && !profileHandle) continue;
+
+        const cleanPhotos = Array.isArray((rawTh as any).allPhotos)
+          ? (rawTh as any).allPhotos
+              .map((p: unknown) => sanitizePublicWebUrl(p))
+              .filter(Boolean)
+              .slice(0, 12)
+          : [];
+        const cleanText =
+          typeof (rawTh as any).combinedText === 'string'
+            ? (rawTh as any).combinedText.trim().slice(0, 12000)
+            : '';
+        if (!cleanText && cleanPhotos.length === 0) continue;
+
+        const authorHandle =
+          typeof (rawTh as any).authorHandle === 'string' && (rawTh as any).authorHandle.trim()
+            ? (rawTh as any).authorHandle.trim().replace(/^@/, '').toLowerCase().slice(0, 40)
+            : (profileHandle || 'x').toLowerCase();
+        const authorName =
+          typeof (rawTh as any).authorName === 'string' && (rawTh as any).authorName.trim()
+            ? (rawTh as any).authorName.trim().slice(0, 120)
+            : undefined;
+        const authorAvatarUrl = upgradeXAvatarUrl((rawTh as any).authorAvatarUrl);
+        const authorBannerUrl = upgradeXBannerUrl((rawTh as any).authorBannerUrl);
+        const postedDateBkk =
+          typeof (rawTh as any).postedDateBkk === 'string' && /^\d{4}-\d{2}-\d{2}$/.test((rawTh as any).postedDateBkk)
+            ? (rawTh as any).postedDateBkk
+            : undefined;
+
+        const normalizedClientThread: HydratedSocialThread = {
+          sourceUrl: safeSource,
+          platform: 'x',
+          authorHandle,
+          ...(authorName ? { authorName } : {}),
+          ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
+          ...(authorBannerUrl ? { authorBannerUrl } : {}),
+          ...(postedDateBkk ? { postedDateBkk } : {}),
+          parts: [
+            {
+              ...(statusId ? { id: statusId } : {}),
+              url: safeSource,
+              text: cleanText,
+              photos: cleanPhotos,
+            },
+          ],
+          allPhotos: cleanPhotos,
+          combinedText: cleanText,
+        };
+
+        const lookupKey = statusId ? `status:${statusId}` : `profile:${profileHandle!.toLowerCase()}`;
+        clientThreadByKey.set(lookupKey, normalizedClientThread);
+      }
+    }
+
     const todayBkk = getBangkokTodayKey();
 
     // 4. Hydrate every pasted link directly (100% free, zero AI calls)
@@ -2540,10 +2927,45 @@ export async function runOwnerScheduleScan(
     await Promise.all(
       sanitizedSourceUrls.map(async (u) => {
         let th: HydratedSocialThread | null = null;
-        if (extractXStatusId(u)) {
+        const xStatusId = extractXStatusId(u);
+        const xProfileHandle = xStatusId ? null : extractXProfileHandle(u);
+
+        if (xStatusId) {
           th = await hydrateXStatusThread(u);
-        } else if (extractXProfileHandle(u)) {
+          const clientFallback = clientThreadByKey.get(`status:${xStatusId}`);
+          if (clientFallback) {
+            if (!th) {
+              const resolvedLinks = await resolveShortLinksInText(clientFallback.combinedText);
+              th = {
+                ...clientFallback,
+                ...(resolvedLinks.length > 0 ? { resolvedLinks } : {}),
+              };
+            } else if (th.allPhotos.length === 0 && clientFallback.allPhotos.length > 0) {
+              // Merge HD photos/avatar/banner from browser hydration when server used oEmbed fallback
+              th = {
+                ...th,
+                allPhotos: clientFallback.allPhotos,
+                parts: th.parts.map((pt, i) =>
+                  i === 0 && pt.photos.length === 0 ? { ...pt, photos: clientFallback.allPhotos } : pt
+                ),
+                ...(!th.authorAvatarUrl && clientFallback.authorAvatarUrl
+                  ? { authorAvatarUrl: clientFallback.authorAvatarUrl }
+                  : {}),
+                ...(!th.authorBannerUrl && clientFallback.authorBannerUrl
+                  ? { authorBannerUrl: clientFallback.authorBannerUrl }
+                  : {}),
+                ...(!th.postedDateBkk && clientFallback.postedDateBkk
+                  ? { postedDateBkk: clientFallback.postedDateBkk }
+                  : {}),
+              };
+            }
+          }
+        } else if (xProfileHandle) {
           th = await hydrateXProfile(u);
+          const clientFallback = clientThreadByKey.get(`profile:${xProfileHandle.toLowerCase()}`);
+          if (!th && clientFallback) {
+            th = clientFallback;
+          }
         } else if (extractInstagramShortcode(u)) {
           th = await hydrateInstagramPost(u);
         } else if (extractYouTubeVideoId(u)) {
