@@ -1585,26 +1585,54 @@ function detectScheduleCategory(text: string, platform: HydratedSocialThread['pl
 }
 
 const ONLINE_ONLY_LOCATION_REGEX =
-  /^(?:online|tba|tbd|to be announced|livestream|live stream|live\s*broadcast|tiktok(?:\s*live)?|youtube(?:\s*live)?|shopee(?:\s*live)?|lazada(?:\s*live)?|instagram(?:\s*live)?|ig\s*live|facebook(?:\s*live)?|fb\s*live|x\s*spaces?|twitter\s*spaces?|zoom|weverse|line\s*voom|v\s*live|gmm25|gmmtv\s*official|oned|iqiyi|wetv|viu|trueid|netflix|ช่องทาง\s*(?:tiktok|youtube|facebook|ig|shopee|lazada|x|line|ออนไลน์)|ทาง\s*(?:youtube|tiktok|facebook|ig|shopee|lazada|ออนไลน์)|ออนไลน์|ไลฟ์)\b/i;
+  /^(?:online|tba|tbd|to be announced|live(?:\s*stream|\s*broadcast|\s+\d|\s*[:|•\-]|$)|livestream|tiktok(?:\s*live)?|youtube(?:\s*live)?|shopee(?:\s*live)?|lazada(?:\s*live)?|instagram(?:\s*live)?|ig\s*live|facebook(?:\s*live)?|fb\s*live|x\s*spaces?|twitter\s*spaces?|zoom|weverse|line\s*voom|v\s*live|gmm25|gmmtv\s*official|oned|iqiyi|wetv|viu|trueid|netflix|ช่องทาง\s*(?:tiktok|youtube|facebook|ig|shopee|lazada|x|line|ออนไลน์)|ทาง\s*(?:youtube|tiktok|facebook|ig|shopee|lazada|ออนไลน์)|ออนไลน์|ไลฟ์)\b/i;
+
+function stripLoneSurrogates(input: string): string {
+  // Prevent URIError ("URI malformed") if any string contains an unpaired UTF-16 surrogate
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i] + input[i + 1];
+        i++;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Skip unpaired low surrogate
+    } else {
+      out += input[i];
+    }
+  }
+  return out;
+}
 
 function isOnlineOnlyLocation(location: string): boolean {
-  const trimmed = location.trim();
+  const trimmed = stripLoneSurrogates(location).trim();
   if (!trimmed || trimmed.length < 2) return true;
   if (ONLINE_ONLY_LOCATION_REGEX.test(trimmed)) return true;
   if (
-    /\b(?:tiktok\s*live|youtube\s*live|youtube\s*[:：]|tiktok\s*[:：]|shopee\s*live|lazada\s*live|ig\s*live|instagram\s*live|facebook\s*live|fb\s*live|online\s*only|livestream\s*only|gmmtv\s*official)\b/i.test(
+    /\b(?:tiktok\s*live|youtube\s*live|youtube\s*[:：\/]|tiktok\s*[:：\/]|shopee\s*live|lazada\s*live|ig\s*live|instagram\s*live|facebook\s*live|fb\s*live|online\s*only|livestream\s*only|gmmtv\s*official)\b/i.test(
       trimmed
     )
   ) {
+    return true;
+  }
+  // Reject pure date/time schedule headers placed after a 📍 pin emoji (e.g. "LIVE 26 DEC | 5:00 PM")
+  if (/\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/i.test(trimmed) && /\b\d{1,2}:\d{2}\s*(?:am|pm)?\b/i.test(trimmed)) {
     return true;
   }
   return false;
 }
 
 function buildGoogleMapsSearchUrl(location: string): string {
-  const trimmed = location.trim().slice(0, 180);
+  const trimmed = stripLoneSurrogates(location).trim().slice(0, 180);
   if (!trimmed || isOnlineOnlyLocation(trimmed)) return '';
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`;
+  try {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`;
+  } catch {
+    return '';
+  }
 }
 
 function sanitizeGoogleMapsUrl(raw: unknown): string {
@@ -1705,15 +1733,16 @@ function extractLocationInfo(
   for (const line of lines) {
     if (/กติกา|เงื่อนไข/i.test(line)) continue;
     const markerMatch = line.match(
-      /^(?:[📍🏟️🏛️🗺️]\s*|(?:venue|location|place|สถานที่|ที่อยู่|พิกัด)\s*[:：\-]?\s*|ณ\s+)(.+)$/i
+      /^(?:(?:📍|🏟️?|🏛️?|🗺️?)\s*|(?:venue|location|place|สถานที่|ที่อยู่|พิกัด)\s*[:：\-]?\s*|ณ\s+)(.+)$/i
     );
     if (markerMatch?.[1]) {
-      const candidate = markerMatch[1].replace(/https?:\/\/\S+/g, '').trim();
+      const candidate = stripLoneSurrogates(markerMatch[1]).replace(/https?:\/\/\S+/g, '').trim();
       if (
         candidate.length >= 2 &&
         candidate.length <= 140 &&
         !/^ใน\s+/i.test(candidate) &&
-        !/วันที่\s*\d/.test(candidate)
+        !/วันที่\s*\d/.test(candidate) &&
+        !isOnlineOnlyLocation(candidate)
       ) {
         location = candidate;
         break;
@@ -1799,15 +1828,32 @@ function extractWatchPlatforms(
     }
   }
 
-  // Recognize explicit YouTube GMMTV Official & TikTok GMMTV mentions when no direct link is in the tweet
+  // Recognize explicit YouTube / Facebook / TikTok / Instagram : GMMTV mentions when no direct link is in the tweet
+  const gmmtvChannelMatches = [
+    ...text.matchAll(
+      /((?:youtube|facebook|fb|tiktok|ig|instagram)(?:\s*(?:[/,&|]|and|และ)\s*(?:youtube|facebook|fb|tiktok|ig|instagram))*)\s*[:：\-]\s*gmmtv(?:\s*official)?/gi
+    ),
+  ];
+  const gmmtvChannelsStr = gmmtvChannelMatches.map((m) => m[1] || '').join(' ').toLowerCase();
+
   if (!platforms.some((p) => p.platform === 'YouTube')) {
-    if (/youtube\s*[:：\-]?\s*gmmtv\s*official/i.test(text)) {
+    if (/youtube\s*[:：\-]?\s*gmmtv(?:\s*official)?\b/i.test(text) || gmmtvChannelsStr.includes('youtube')) {
       pushPlat('GMMTV Official (YouTube)', 'YouTube', 'https://www.youtube.com/@gmmtv');
     }
   }
+  if (!platforms.some((p) => p.platform === 'Facebook Live' || p.platform === 'Facebook')) {
+    if (/(?:facebook|fb)\s*[:：\-]?\s*gmmtv\b/i.test(text) || /\b(?:facebook|fb)\b/.test(gmmtvChannelsStr)) {
+      pushPlat('GMMTV (Facebook)', 'Facebook Live', 'https://www.facebook.com/gmmtvofficial');
+    }
+  }
   if (!platforms.some((p) => p.platform === 'TikTok Live' || p.platform === 'TikTok')) {
-    if (/tiktok\s*[:：\-]?\s*gmmtv\b/i.test(text)) {
+    if (/tiktok\s*[:：\-]?\s*gmmtv\b/i.test(text) || gmmtvChannelsStr.includes('tiktok')) {
       pushPlat('GMMTV (TikTok)', 'TikTok Live', 'https://www.tiktok.com/@gmmtv');
+    }
+  }
+  if (!platforms.some((p) => p.platform === 'Instagram Live' || p.platform === 'Instagram')) {
+    if (/(?:instagram|ig)\s*[:：\-]?\s*gmmtv\b/i.test(text) || /\b(?:instagram|ig)\b/.test(gmmtvChannelsStr)) {
+      pushPlat('GMMTV (Instagram)', 'Instagram Live', 'https://www.instagram.com/gmmtv');
     }
   }
 
