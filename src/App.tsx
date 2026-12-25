@@ -2587,6 +2587,7 @@ export default function App() {
   const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
   const [scheduleScannerModalOpen, setScheduleScannerModalOpen] = useState<boolean>(false);
   const [showPurchasingTimelines, setShowPurchasingTimelines] = useState<boolean>(true);
+  const [showSelectedDayPurchasingBanners, setShowSelectedDayPurchasingBanners] = useState<boolean>(true);
   const [showCalendarEvents, setShowCalendarEvents] = useState<boolean>(true);
   const [showCalendarPurchasing, setShowCalendarPurchasing] = useState<boolean>(true);
   const [purchasingPhaseFilters, setPurchasingPhaseFilters] = useState<
@@ -9995,6 +9996,300 @@ export default function App() {
                 )}
               </div>
 
+              {/* Active Purchasing & Winner Updates for Selected Day (Collapsible Hide/Show matching Purchasing Timelines) */}
+              {showCalendarPurchasing &&
+                (selectedDayPurchasingEvents.length > 0 || selectedDayWinnerEvents.length > 0) && (() => {
+                  const totalSelectedDayUpdates =
+                    selectedDayPurchasingEvents.length + selectedDayWinnerEvents.length;
+                  const hasBothTypes =
+                    selectedDayPurchasingEvents.length > 0 && selectedDayWinnerEvents.length > 0;
+                  const onlyWinners =
+                    selectedDayPurchasingEvents.length === 0 && selectedDayWinnerEvents.length > 0;
+                  const sectionTitle = hasBothTypes
+                    ? 'Purchasing & Winner Updates'
+                    : onlyWinners
+                      ? 'Winner Announcements'
+                      : 'Purchasing Updates';
+
+                  return (
+                    <div
+                      className={`mb-4 rounded-2xl bg-gradient-to-r ${currentAccent.boxBg} border ${currentAccent.boxBorder} px-3 py-2.5 sm:px-3.5 sm:py-3 transition-colors`}
+                    >
+                      <div
+                        className={`flex items-center justify-between gap-2 flex-wrap ${
+                          showSelectedDayPurchasingBanners ? 'mb-2.5' : ''
+                        }`}
+                      >
+                        <div
+                          className={`flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider ${currentAccent.boxHeading}`}
+                        >
+                          {onlyWinners ? (
+                            <Crown className={`w-3.5 h-3.5 ${currentAccent.boxIcon} shrink-0`} />
+                          ) : (
+                            <ShoppingBag className={`w-3.5 h-3.5 ${currentAccent.boxIcon} shrink-0`} />
+                          )}
+                          <span>{sectionTitle}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${currentAccent.boxPill}`}
+                          >
+                            {totalSelectedDayUpdates}{' '}
+                            {totalSelectedDayUpdates === 1 ? 'update' : 'updates'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowSelectedDayPurchasingBanners((prev) => !prev)}
+                            aria-expanded={showSelectedDayPurchasingBanners}
+                            className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2.5 py-0.5 rounded-full bg-white/85 dark:bg-slate-800/80 hover:bg-white dark:hover:bg-slate-700 text-[#1A3668] dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+                            title={
+                              showSelectedDayPurchasingBanners
+                                ? `Hide ${sectionTitle.toLowerCase()}`
+                                : `Show ${sectionTitle.toLowerCase()}`
+                            }
+                          >
+                            {showSelectedDayPurchasingBanners ? (
+                              <>
+                                <span>Hide</span>
+                                <ChevronUp className="w-3 h-3" />
+                              </>
+                            ) : (
+                              <>
+                                <span>Show</span>
+                                <ChevronDown className="w-3 h-3" />
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {showSelectedDayPurchasingBanners && (
+                        <div className="flex flex-col gap-2.5">
+                          {/* Active Purchasing Period Banners */}
+                          {selectedDayPurchasingEvents.map((ev) => {
+                            const pInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
+                            const phase = getPurchasingTimelinePhase(ev);
+                            const storeLinks = getEventPurchasingLinks(ev);
+                            const isStart = ev.purchasingStartDate === selectedDateStr;
+                            const isEnd = (ev.purchasingEndDate || ev.purchasingStartDate) === selectedDateStr;
+                            const mainDt = parseDateKey(ev.date);
+                            const mainDateShort = `${mainDt.getDate()} ${SHORT_MONTHS[mainDt.getMonth()]}`;
+                            const isEventOnSelectedDay = selectedDayEvents.some((e) => e.id === ev.id);
+                            return (
+                              <div
+                                key={`sel-purch-${ev.id}`}
+                                className={`rounded-xl bg-white/90 dark:bg-slate-900/80 border ${currentAccent.boxItemBorder} p-3 sm:p-3.5 shadow-2xs transition-colors`}
+                              >
+                                <div className="flex items-start justify-between gap-2 flex-wrap mb-1.5">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                                        pInfo.status === 'sold_out'
+                                          ? 'bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 border-red-300 dark:border-red-700'
+                                          : phase === 'ending_soon'
+                                            ? 'bg-orange-100 dark:bg-orange-950/80 text-orange-800 dark:text-orange-300 border-orange-300 dark:border-orange-700'
+                                            : phase === 'active'
+                                              ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                                              : phase === 'upcoming'
+                                                ? 'bg-yellow-100 dark:bg-yellow-950/80 text-yellow-900 dark:text-yellow-300 border-yellow-300 dark:border-yellow-700'
+                                                : `${pInfo.badgeBg} ${pInfo.badgeText} ${pInfo.badgeBorder}`
+                                      }`}
+                                    >
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full ${
+                                          pInfo.status === 'sold_out'
+                                            ? 'bg-red-500'
+                                            : phase === 'ending_soon'
+                                              ? 'bg-orange-500 animate-pulse'
+                                              : phase === 'active'
+                                                ? 'bg-emerald-500 animate-pulse'
+                                                : phase === 'upcoming'
+                                                  ? 'bg-yellow-400 ring-1 ring-yellow-500/40'
+                                                  : 'bg-slate-400'
+                                        }`}
+                                      />
+                                      <span>
+                                        {pInfo.status === 'sold_out'
+                                          ? 'Sold Out'
+                                          : phase === 'closed'
+                                            ? 'Purchasing Closed'
+                                            : phase === 'ending_soon'
+                                              ? 'Almost Done · Available'
+                                              : isStart && !isEnd
+                                                ? phase === 'active'
+                                                  ? 'Purchasing Starts Today · Available'
+                                                  : 'Purchasing Starts Today'
+                                                : isEnd && !isStart
+                                                  ? 'Purchasing Ends Today · Available'
+                                                  : pInfo.statusLabel}
+                                      </span>
+                                    </span>
+                                    <span className={`text-[11px] font-bold ${currentAccent.boxHeading} inline-flex items-center gap-1`}>
+                                      <Clock className={`w-3 h-3 ${currentAccent.boxIcon}`} />
+                                      <span>{formatPurchasingSchedule(ev, is12Hour)}</span>
+                                    </span>
+                                  </div>
+                                  {!isEventOnSelectedDay && (
+                                    <button
+                                      type="button"
+                                      onClick={() => jumpToEventOnCalendar(ev)}
+                                      style={{ backgroundColor: currentAccent.colorHex }}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-extrabold hover:opacity-90 text-white shadow-2xs transition-opacity cursor-pointer shrink-0"
+                                    >
+                                      <span>View Event ({mainDateShort}) →</span>
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <p className="text-xs sm:text-sm font-extrabold text-[#1A3668] dark:text-white">
+                                    🛍️ {ev.title}
+                                  </p>
+                                  {storeLinks.length > 0 && (
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      {storeLinks.map((storeLink, sIdx) => {
+                                        const iconKey = resolveOfficialPlatformKey(storeLink.label, storeLink.url);
+                                        if (!storeLink.url) {
+                                          return (
+                                            <span
+                                              key={`sel-instore-${storeLink.label}-${sIdx}`}
+                                              title={storeLink.note ? `${storeLink.label} · ${storeLink.note}` : storeLink.label}
+                                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/95 dark:bg-slate-800 text-[#1A3668] dark:text-slate-100 border border-slate-200/90 dark:border-slate-700 shadow-2xs"
+                                            >
+                                              <SocialPlatformIcon
+                                                platform={iconKey !== 'web' ? storeLink.label : 'shop'}
+                                                url=""
+                                                className="w-3.5 h-3.5 shrink-0 rounded-[4px]"
+                                              />
+                                              <span>{storeLink.label}</span>
+                                            </span>
+                                          );
+                                        }
+                                        return (
+                                          <a
+                                            key={`sel-store-${storeLink.url}-${sIdx}`}
+                                            href={storeLink.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            style={pInfo.status === 'closed' ? undefined : { backgroundColor: currentAccent.colorHex }}
+                                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-white shadow-2xs transition-opacity cursor-pointer ${
+                                              pInfo.status === 'closed'
+                                                ? 'bg-slate-600 hover:bg-slate-700'
+                                                : 'hover:opacity-90'
+                                            }`}
+                                          >
+                                            {iconKey !== 'web' && (
+                                              <SocialPlatformIcon platform={storeLink.label} url={storeLink.url} className="w-3.5 h-3.5 shrink-0 rounded-[4px]" />
+                                            )}
+                                            <span>{formatPurchasingLinkButtonLabel(storeLink, storeLinks.length, pInfo.status === 'closed')}</span>
+                                            <ExternalLink className="w-3 h-3 shrink-0" />
+                                          </a>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+
+                          {/* Winner Announcement Banners (clicks jump straight to the main event details) */}
+                          {selectedDayWinnerEvents.map((ev) => {
+                            const wInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs);
+                            const mainDt = parseDateKey(ev.date);
+                            const mainDateShort = `${mainDt.getDate()} ${SHORT_MONTHS[mainDt.getMonth()]}`;
+                            return (
+                              <div
+                                key={`sel-winner-${ev.id}`}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => jumpToEventOnCalendar(ev)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    jumpToEventOnCalendar(ev);
+                                  }
+                                }}
+                                className={`rounded-xl bg-white/90 dark:bg-slate-900/80 border ${currentAccent.boxItemBorder} p-3 sm:p-3.5 shadow-2xs hover:shadow-md transition-all cursor-pointer group`}
+                              >
+                                <div className="flex items-start justify-between gap-2 flex-wrap mb-1.5">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                                        wInfo.status === 'today'
+                                          ? 'bg-fuchsia-100 dark:bg-fuchsia-950/80 text-fuchsia-800 dark:text-fuchsia-300 border-fuchsia-300 dark:border-fuchsia-700'
+                                          : wInfo.status === 'upcoming'
+                                            ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                                            : `${wInfo.badgeBg} ${wInfo.badgeText} ${wInfo.badgeBorder}`
+                                      }`}
+                                    >
+                                      <Crown
+                                        className={`w-3 h-3 shrink-0 ${
+                                          wInfo.status === 'today'
+                                            ? 'text-fuchsia-600 fill-fuchsia-400 dark:text-fuchsia-300 animate-pulse'
+                                            : wInfo.status === 'upcoming'
+                                              ? 'text-amber-600 fill-amber-400 dark:text-amber-300'
+                                              : 'text-slate-400 fill-slate-300 dark:text-slate-500'
+                                        }`}
+                                      />
+                                      <span>
+                                        {wInfo.status === 'today'
+                                          ? 'Winner Announcement · Today!'
+                                          : wInfo.status === 'past'
+                                            ? 'Winners Announced'
+                                            : 'Winner Announcement'}
+                                      </span>
+                                    </span>
+                                    <span className={`text-[11px] font-bold ${currentAccent.boxHeading} inline-flex items-center gap-1`}>
+                                      <Clock className={`w-3 h-3 ${currentAccent.boxIcon}`} />
+                                      <span>{formatWinnerAnnouncementSchedule(ev, is12Hour)}</span>
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      jumpToEventOnCalendar(ev);
+                                    }}
+                                    style={{ backgroundColor: currentAccent.colorHex }}
+                                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-extrabold hover:opacity-90 text-white shadow-2xs transition-opacity cursor-pointer shrink-0 group-hover:translate-x-0.5"
+                                  >
+                                    <span>View Event ({mainDateShort}) →</span>
+                                  </button>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <div className="min-w-0">
+                                    <p className="text-xs sm:text-sm font-extrabold text-[#1A3668] dark:text-white">
+                                      👑 {ev.title}
+                                    </p>
+                                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                                      Click to view winner reveal details, guidelines & announcement on {mainDateShort}
+                                    </p>
+                                  </div>
+                                  {ev.winnerAnnouncementUrl && (
+                                    <a
+                                      href={ev.winnerAnnouncementUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      style={{ backgroundColor: currentAccent.colorHex }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-white shadow-2xs hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+                                    >
+                                      <span>Winners Link</span>
+                                      <ExternalLink className="w-3 h-3 shrink-0" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
               {/* Event switcher tabs if day has multiple events */}
               {showCalendarEvents && selectedDayEvents.length > 1 && (
                 <div className="flex items-center gap-2 flex-wrap mb-3.5">
@@ -10037,234 +10332,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Active Purchasing Period Banner for Selected Day (if any purchasing window covers this date) */}
-              {showCalendarPurchasing && selectedDayPurchasingEvents.length > 0 && (
-                <div className="mb-4 flex flex-col gap-2.5">
-                  {selectedDayPurchasingEvents.map((ev) => {
-                    const pInfo = getPurchasingStatusInfo(ev, todayDateStr, nowMs);
-                    const phase = getPurchasingTimelinePhase(ev);
-                    const storeLinks = getEventPurchasingLinks(ev);
-                    const isStart = ev.purchasingStartDate === selectedDateStr;
-                    const isEnd = (ev.purchasingEndDate || ev.purchasingStartDate) === selectedDateStr;
-                    const mainDt = parseDateKey(ev.date);
-                    const mainDateShort = `${mainDt.getDate()} ${SHORT_MONTHS[mainDt.getMonth()]}`;
-                    const isEventOnSelectedDay = selectedDayEvents.some((e) => e.id === ev.id);
-                    return (
-                      <div
-                        key={`sel-purch-${ev.id}`}
-                        className={`rounded-2xl bg-gradient-to-br ${currentAccent.boxCardBg} border ${currentAccent.boxCardBorder} p-3.5 sm:p-4 shadow-2xs transition-colors`}
-                      >
-                        <div className="flex items-start justify-between gap-2 flex-wrap mb-1.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
-                                pInfo.status === 'sold_out'
-                                  ? 'bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 border-red-300 dark:border-red-700'
-                                  : phase === 'ending_soon'
-                                    ? 'bg-orange-100 dark:bg-orange-950/80 text-orange-800 dark:text-orange-300 border-orange-300 dark:border-orange-700'
-                                    : phase === 'active'
-                                      ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                                      : phase === 'upcoming'
-                                        ? 'bg-yellow-100 dark:bg-yellow-950/80 text-yellow-900 dark:text-yellow-300 border-yellow-300 dark:border-yellow-700'
-                                        : `${pInfo.badgeBg} ${pInfo.badgeText} ${pInfo.badgeBorder}`
-                              }`}
-                            >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  pInfo.status === 'sold_out'
-                                    ? 'bg-red-500'
-                                    : phase === 'ending_soon'
-                                      ? 'bg-orange-500 animate-pulse'
-                                      : phase === 'active'
-                                        ? 'bg-emerald-500 animate-pulse'
-                                        : phase === 'upcoming'
-                                          ? 'bg-yellow-400 ring-1 ring-yellow-500/40'
-                                          : 'bg-slate-400'
-                                }`}
-                              />
-                              <span>
-                                {pInfo.status === 'sold_out'
-                                  ? 'Sold Out'
-                                  : phase === 'closed'
-                                    ? 'Purchasing Closed'
-                                    : phase === 'ending_soon'
-                                      ? 'Almost Done · Available'
-                                      : isStart && !isEnd
-                                        ? phase === 'active'
-                                          ? 'Purchasing Starts Today · Available'
-                                          : 'Purchasing Starts Today'
-                                        : isEnd && !isStart
-                                          ? 'Purchasing Ends Today · Available'
-                                          : pInfo.statusLabel}
-                              </span>
-                            </span>
-                            <span className={`text-[11px] font-bold ${currentAccent.boxHeading} inline-flex items-center gap-1`}>
-                              <Clock className={`w-3 h-3 ${currentAccent.boxIcon}`} />
-                              <span>{formatPurchasingSchedule(ev, is12Hour)}</span>
-                            </span>
-                          </div>
-                          {!isEventOnSelectedDay && (
-                            <button
-                              type="button"
-                              onClick={() => jumpToEventOnCalendar(ev)}
-                              style={{ backgroundColor: currentAccent.colorHex }}
-                              className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-extrabold hover:opacity-90 text-white shadow-2xs transition-opacity cursor-pointer shrink-0"
-                            >
-                              <span>View Event ({mainDateShort}) →</span>
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <p className="text-xs sm:text-sm font-extrabold text-[#1A3668] dark:text-white">
-                            🛍️ {ev.title}
-                          </p>
-                          {storeLinks.length > 0 && (
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {storeLinks.map((storeLink, sIdx) => {
-                                const iconKey = resolveOfficialPlatformKey(storeLink.label, storeLink.url);
-                                if (!storeLink.url) {
-                                  return (
-                                    <span
-                                      key={`sel-instore-${storeLink.label}-${sIdx}`}
-                                      title={storeLink.note ? `${storeLink.label} · ${storeLink.note}` : storeLink.label}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/95 dark:bg-slate-800 text-[#1A3668] dark:text-slate-100 border border-slate-200/90 dark:border-slate-700 shadow-2xs"
-                                    >
-                                      <SocialPlatformIcon
-                                        platform={iconKey !== 'web' ? storeLink.label : 'shop'}
-                                        url=""
-                                        className="w-3.5 h-3.5 shrink-0 rounded-[4px]"
-                                      />
-                                      <span>{storeLink.label}</span>
-                                    </span>
-                                  );
-                                }
-                                return (
-                                  <a
-                                    key={`sel-store-${storeLink.url}-${sIdx}`}
-                                    href={storeLink.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    style={pInfo.status === 'closed' ? undefined : { backgroundColor: currentAccent.colorHex }}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-white shadow-2xs transition-opacity cursor-pointer ${
-                                      pInfo.status === 'closed'
-                                        ? 'bg-slate-600 hover:bg-slate-700'
-                                        : 'hover:opacity-90'
-                                    }`}
-                                  >
-                                    {iconKey !== 'web' && (
-                                      <SocialPlatformIcon platform={storeLink.label} url={storeLink.url} className="w-3.5 h-3.5 shrink-0 rounded-[4px]" />
-                                    )}
-                                    <span>{formatPurchasingLinkButtonLabel(storeLink, storeLinks.length, pInfo.status === 'closed')}</span>
-                                    <ExternalLink className="w-3 h-3 shrink-0" />
-                                  </a>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Winner Announcement Banner for Selected Day (clicks jump straight to the main event details) */}
-              {showCalendarPurchasing && selectedDayWinnerEvents.length > 0 && (
-                <div className="mb-4 flex flex-col gap-2.5">
-                  {selectedDayWinnerEvents.map((ev) => {
-                    const wInfo = getWinnerAnnouncementStatusInfo(ev, todayDateStr, nowMs);
-                    const mainDt = parseDateKey(ev.date);
-                    const mainDateShort = `${mainDt.getDate()} ${SHORT_MONTHS[mainDt.getMonth()]}`;
-                    return (
-                      <div
-                        key={`sel-winner-${ev.id}`}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => jumpToEventOnCalendar(ev)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            jumpToEventOnCalendar(ev);
-                          }
-                        }}
-                        className={`rounded-2xl bg-gradient-to-br ${currentAccent.boxCardBg} border ${currentAccent.boxCardBorder} p-3.5 sm:p-4 shadow-2xs hover:shadow-md transition-all cursor-pointer group`}
-                      >
-                        <div className="flex items-start justify-between gap-2 flex-wrap mb-1.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
-                                wInfo.status === 'today'
-                                  ? 'bg-fuchsia-100 dark:bg-fuchsia-950/80 text-fuchsia-800 dark:text-fuchsia-300 border-fuchsia-300 dark:border-fuchsia-700'
-                                  : wInfo.status === 'upcoming'
-                                    ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700'
-                                    : `${wInfo.badgeBg} ${wInfo.badgeText} ${wInfo.badgeBorder}`
-                              }`}
-                            >
-                              <Crown
-                                className={`w-3 h-3 shrink-0 ${
-                                  wInfo.status === 'today'
-                                    ? 'text-fuchsia-600 fill-fuchsia-400 dark:text-fuchsia-300 animate-pulse'
-                                    : wInfo.status === 'upcoming'
-                                      ? 'text-amber-600 fill-amber-400 dark:text-amber-300'
-                                      : 'text-slate-400 fill-slate-300 dark:text-slate-500'
-                                }`}
-                              />
-                              <span>
-                                {wInfo.status === 'today'
-                                  ? 'Winner Announcement · Today!'
-                                  : wInfo.status === 'past'
-                                    ? 'Winners Announced'
-                                    : 'Winner Announcement'}
-                              </span>
-                            </span>
-                            <span className={`text-[11px] font-bold ${currentAccent.boxHeading} inline-flex items-center gap-1`}>
-                              <Clock className={`w-3 h-3 ${currentAccent.boxIcon}`} />
-                              <span>{formatWinnerAnnouncementSchedule(ev, is12Hour)}</span>
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              jumpToEventOnCalendar(ev);
-                            }}
-                            style={{ backgroundColor: currentAccent.colorHex }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-extrabold hover:opacity-90 text-white shadow-2xs transition-opacity cursor-pointer shrink-0 group-hover:translate-x-0.5"
-                          >
-                            <span>View Event ({mainDateShort}) →</span>
-                          </button>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="min-w-0">
-                            <p className="text-xs sm:text-sm font-extrabold text-[#1A3668] dark:text-white">
-                              👑 {ev.title}
-                            </p>
-                            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
-                              Click to view winner reveal details, guidelines & announcement on {mainDateShort}
-                            </p>
-                          </div>
-                          {ev.winnerAnnouncementUrl && (
-                            <a
-                              href={ev.winnerAnnouncementUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              style={{ backgroundColor: currentAccent.colorHex }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold text-white shadow-2xs hover:opacity-90 transition-opacity cursor-pointer shrink-0"
-                            >
-                              <span>Winners Link</span>
-                              <ExternalLink className="w-3 h-3 shrink-0" />
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
               {/* Selected Day Events List or Empty State */}
               {!showCalendarEvents ? (
                 selectedDayPurchasingEvents.length === 0 && selectedDayWinnerEvents.length === 0 ? (
@@ -10300,7 +10367,9 @@ export default function App() {
                   </h3>
                   <p className="text-xs sm:text-sm font-medium text-[#475569] dark:text-slate-400 max-w-sm">
                     {showCalendarPurchasing && (selectedDayPurchasingEvents.length > 0 || selectedDayWinnerEvents.length > 0)
-                      ? 'There is a purchasing window or winner announcement listed above—click View Event to jump straight to the main event details.'
+                      ? showSelectedDayPurchasingBanners
+                        ? 'There is a purchasing window or winner announcement listed above—click View Event to jump straight to the main event details.'
+                        : 'Purchasing windows or winner announcements are collapsed above—click Show to view them.'
                       : 'Select a marked day with colored dots on the calendar, or switch to the List view to see upcoming appearances.'}
                   </p>
 
