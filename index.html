@@ -9,9 +9,6 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-    <meta http-equiv="Pragma" content="no-cache" />
-    <meta http-equiv="Expires" content="0" />
     <title>JIMMY SEA AVOCEAN HUB · Fan Community</title>
     <meta name="description" content="Fan Community Schedule, Live Streams, Appearances & Trending Projects for Jimmy, Sea, and Avocean 🥑🌊💚" />
 
@@ -76,21 +73,6 @@
   </head>
   <body>
     <div id="root"></div>
-    <script>
-      // Clear legacy service worker caches to ensure immediate cross-device sync
-      try {
-        if ('serviceWorker' in navigator) {
-          navigator.serviceWorker.getRegistrations().then(function(regs) {
-            for (var r of regs) r.unregister();
-          }).catch(function() {});
-        }
-        if ('caches' in window) {
-          caches.keys().then(function(names) {
-            for (var name of names) caches.delete(name);
-          }).catch(function() {});
-        }
-      } catch (e) {}
-    </script>
-    <script type="module" src="/src/main.tsx?v=20261103_2"></script>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

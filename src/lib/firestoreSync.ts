@@ -509,28 +509,6 @@ export function subscribeToSettings(
 
   const settingsDocRef = doc(db, 'settings', 'global');
 
-  // Check if settings exist, seed if not
-  getDoc(settingsDocRef)
-    .then((snap) => {
-      if (!snap.exists()) {
-        setDoc(settingsDocRef, {
-          ...defaultSettings,
-          updatedAt: new Date().toISOString()
-        }).catch((err: any) => {
-          if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
-            notifyQuotaExceeded();
-          }
-        });
-      }
-    })
-    .catch((err: any) => {
-      if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
-        notifyQuotaExceeded();
-      } else {
-        console.warn('Could not check settings doc:', err);
-      }
-    });
-
   const unsubscribe = onSnapshot(
     settingsDocRef,
     (snap) => {
@@ -541,6 +519,8 @@ export function subscribeToSettings(
           ...data,
           members: data.members || defaultSettings.members
         });
+      } else {
+        onUpdate(defaultSettings);
       }
     },
     (err: any) => {
@@ -578,26 +558,14 @@ export async function saveSettingsToFirestore(settings: AppSettings): Promise<vo
 }
 
 /**
- * 4. REAL-TIME FAN MESSAGES SYNC
+ * 4. REAL-TIME FAN MESSAGES SYNC (100% Cloud Firestore)
  */
 export function subscribeToFanMessages(
-  initialSampleMessages: FanMessage[],
+  _initialSampleMessages: FanMessage[],
   onUpdate: (messages: FanMessage[]) => void
 ) {
   if (isQuotaExceeded) {
-    try {
-      const isInit = localStorage.getItem('avocean_inbox_initialized') === 'true';
-      const saved = localStorage.getItem('avocean_fan_messages_v1');
-      if (saved !== null) {
-        onUpdate(JSON.parse(saved));
-        return () => {};
-      }
-      if (isInit) {
-        onUpdate([]);
-        return () => {};
-      }
-    } catch {}
-    onUpdate(initialSampleMessages);
+    onUpdate([]);
     return () => {};
   }
 
@@ -605,7 +573,7 @@ export function subscribeToFanMessages(
 
   const unsubscribe = onSnapshot(
     messagesCol,
-    async (snapshot) => {
+    (snapshot) => {
       const msgs: FanMessage[] = [];
       snapshot.forEach((d) => {
         if (d.id !== 'test-msg-1793660834733') {
@@ -614,31 +582,11 @@ export function subscribeToFanMessages(
       });
       // Sort newest first
       msgs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-
-      if (snapshot.empty || msgs.length === 0) {
-        onUpdate([]);
-        try {
-          localStorage.setItem('avocean_fan_messages_v1', '[]');
-          localStorage.setItem('avocean_inbox_initialized', 'true');
-        } catch {}
-      } else {
-        onUpdate(msgs);
-        try {
-          localStorage.setItem('avocean_fan_messages_v1', JSON.stringify(msgs));
-          localStorage.setItem('avocean_inbox_initialized', 'true');
-        } catch {}
-      }
+      onUpdate(msgs);
     },
     (err: any) => {
       if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
         notifyQuotaExceeded();
-        try {
-          const saved = localStorage.getItem('avocean_fan_messages_v1');
-          if (saved !== null) {
-            onUpdate(JSON.parse(saved));
-            return;
-          }
-        } catch {}
       } else {
         console.warn('Fan messages listener error:', err);
       }
@@ -650,12 +598,7 @@ export function subscribeToFanMessages(
 
 export async function fetchFanMessagesFromFirestore(): Promise<FanMessage[]> {
   if (isQuotaExceeded) {
-    try {
-      const saved = localStorage.getItem('avocean_fan_messages_v1');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
+    return [];
   }
 
   try {
@@ -668,9 +611,6 @@ export async function fetchFanMessagesFromFirestore(): Promise<FanMessage[]> {
       }
     });
     msgs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-    try {
-      localStorage.setItem('avocean_fan_messages_v1', JSON.stringify(msgs));
-    } catch {}
     return msgs;
   } catch (err: any) {
     if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {
@@ -688,7 +628,6 @@ export async function sendFanMessageToFirestore(msg: FanMessage): Promise<void> 
     throw new Error('Cloud messaging is temporarily paused due to free quota limit. Please try again tomorrow.');
   }
   try {
-    localStorage.setItem('avocean_inbox_initialized', 'true');
     await setDoc(doc(db, 'settings', 'inbox_meta'), { initialized: true }, { merge: true });
   } catch {}
   const msgRef = doc(db, 'fan_messages', msg.id);
@@ -704,14 +643,6 @@ export async function updateFanMessageInFirestore(id: string, updates: Partial<F
 }
 
 export async function deleteFanMessageFromFirestore(id: string): Promise<void> {
-  try {
-    localStorage.setItem('avocean_inbox_initialized', 'true');
-    const local = localStorage.getItem('avocean_fan_messages_v1');
-    if (local) {
-      const parsed: FanMessage[] = JSON.parse(local);
-      localStorage.setItem('avocean_fan_messages_v1', JSON.stringify(parsed.filter((m) => m.id !== id)));
-    }
-  } catch {}
   if (isQuotaExceeded) return;
   try {
     await setDoc(doc(db, 'settings', 'inbox_meta'), { initialized: true }, { merge: true });
@@ -897,7 +828,6 @@ export async function ensureDefaultAdminAccounts(): Promise<void> {
     try {
       const sampleAdminRef = doc(db, 'admin_accounts', 'admin@avocean.hub');
       await deleteDoc(sampleAdminRef);
-      localStorage.removeItem('avocean_pwd_admin@avocean.hub');
     } catch {}
 
     for (const [normEmail, acc] of Object.entries(DEFAULT_ACCOUNTS)) {
@@ -949,10 +879,14 @@ export async function registerAdminAccount(
 
   let storedAdminPin = '';
   try {
-    const savedSettings = localStorage.getItem('avocean_app_settings_v3');
-    if (savedSettings) {
-      const parsed = JSON.parse(savedSettings);
-      storedAdminPin = parsed.adminPin;
+    if (!isQuotaExceeded) {
+      const settingsSnap = await getDoc(doc(db, 'settings', 'global'));
+      if (settingsSnap.exists()) {
+        const data = settingsSnap.data() as Partial<AppSettings>;
+        if (typeof data.adminPin === 'string') {
+          storedAdminPin = data.adminPin;
+        }
+      }
     }
   } catch {}
 
@@ -1022,11 +956,6 @@ export async function registerAdminAccount(
       console.warn('Could not save new admin account to Firestore:', err);
     }
   }
-
-  // Save credentials for local fallback
-  try {
-    localStorage.setItem(`avocean_pwd_${email}`, pass);
-  } catch {}
 
   // Record audit log entry
   const scopeDetail =
@@ -1221,10 +1150,6 @@ export async function createAdminAccountDirectly(
     return { success: false, error: err?.message || 'Could not save account to Firestore' };
   }
 
-  try {
-    localStorage.setItem(`avocean_pwd_${email}`, pass);
-  } catch {}
-
   await recordAuditLog({
     userEmail: ownerEmail,
     role: 'owner',
@@ -1284,7 +1209,6 @@ export async function deleteAdminAccount(
     if (!isQuotaExceeded) {
       await deleteDoc(doc(db, 'admin_accounts', email));
     }
-    localStorage.removeItem(`avocean_pwd_${email}`);
   } catch (err) {
     console.warn('Could not delete admin account from Firestore:', err);
   }
@@ -1345,10 +1269,6 @@ export async function authenticateUserAccount(
           const nowIso = new Date().toISOString();
           updateDoc(accRef, { lastLoginAt: nowIso }).catch(() => {});
           const updatedAcc = { ...data, lastLoginAt: nowIso };
-          // Cache locally
-          try {
-            localStorage.setItem('avocean_current_account', JSON.stringify(updatedAcc));
-          } catch {}
           return { success: true, account: updatedAcc };
         } else {
           return { success: false, error: 'Incorrect password for this account.' };
@@ -1359,15 +1279,10 @@ export async function authenticateUserAccount(
     console.warn('Firestore account lookup error:', err);
   }
 
-  // 2. Check defaults / local storage fallback
+  // 2. Check default Owner bootstrap credentials (persists to Cloud Firestore on first login)
   const fallback = DEFAULT_ACCOUNTS[email];
   if (fallback) {
-    // Check if user changed password locally
-    let storedPass = fallback.password;
-    try {
-      const localChanged = localStorage.getItem(`avocean_pwd_${email}`);
-      if (localChanged) storedPass = localChanged;
-    } catch {}
+    const storedPass = fallback.password;
 
     if (pass === storedPass) {
       const account: AdminAccount = {
@@ -1435,10 +1350,6 @@ export async function updateAdminAccountPassword(
   } catch (err) {
     console.warn('Could not update password in Firestore:', err);
   }
-
-  try {
-    localStorage.setItem(`avocean_pwd_${email}`, newPass);
-  } catch {}
 
   // Record audit log
   await recordAuditLog({
@@ -1547,15 +1458,7 @@ export async function recordAuditLog(
     deviceInfo
   };
 
-  // Cache locally
-  try {
-    const raw = localStorage.getItem('avocean_audit_logs_v1');
-    const existing: AuditLogEntry[] = raw ? JSON.parse(raw) : [];
-    const updated = [fullEntry, ...existing.filter((e) => e.id !== id)].slice(0, 100);
-    localStorage.setItem('avocean_audit_logs_v1', JSON.stringify(updated));
-  } catch {}
-
-  // Write to Firestore
+  // Write directly to Cloud Firestore
   if (!isQuotaExceeded) {
     try {
       const logRef = doc(db, 'audit_history', id);
@@ -1571,20 +1474,9 @@ export async function recordAuditLog(
 }
 
 /**
- * Real-time listener for audit history
+ * Real-time listener for audit history (100% Cloud Firestore)
  */
 export function subscribeToAuditHistory(onUpdate: (logs: AuditLogEntry[]) => void) {
-  // Initial local delivery
-  try {
-    const raw = localStorage.getItem('avocean_audit_logs_v1');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        onUpdate(parsed);
-      }
-    }
-  } catch {}
-
   if (isQuotaExceeded) {
     return () => {};
   }
@@ -1600,9 +1492,6 @@ export function subscribeToAuditHistory(onUpdate: (logs: AuditLogEntry[]) => voi
       // Sort newest first
       logs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
       onUpdate(logs);
-      try {
-        localStorage.setItem('avocean_audit_logs_v1', JSON.stringify(logs.slice(0, 100)));
-      } catch {}
     },
     (err: any) => {
       if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota limit exceeded')) {

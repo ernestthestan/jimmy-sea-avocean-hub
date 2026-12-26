@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -130,22 +130,28 @@ import {
   translateText
 } from './lib/translateService';
 import { compressImageFile, compressDataUrl } from './lib/imageCompression';
-import { FanHub } from './components/FanHub';
 import type { FanClub, FanClubEvent, FoodSupportProject, ProofMedia } from './types/fanhub';
 import { INITIAL_FAN_CLUBS, INITIAL_FOOD_SUPPORT_PROJECTS } from './data/initialFanHubData';
-import { ProjectsHub } from './components/ProjectsHub';
-import {
-  OwnerScheduleScannerModal,
-  type ScannerTargetSection,
-  type ScannedScheduleCandidate,
-  type ScannedProjectCandidate,
-  type ScannedFanClubCandidate,
-  type ScannedFoodSupportCandidate
+import type {
+  ScannerTargetSection,
+  ScannedScheduleCandidate,
+  ScannedProjectCandidate,
+  ScannedFanClubCandidate,
+  ScannedFoodSupportCandidate
 } from './components/OwnerScheduleScannerModal';
 import type { CareerProject, ActorProfile } from './types/projects';
 import { INITIAL_ACTOR_PROFILES } from './data/initialActorProfiles';
 import { INITIAL_CAREER_PROJECTS } from './data/initialProjects';
-import { AppreciationWall } from './components/AppreciationWall';
+
+// Code-split heavy secondary tabs & owner modals so initial Calendar/List load stays fast
+const FanHub = lazy(() => import('./components/FanHub').then((m) => ({ default: m.FanHub })));
+const ProjectsHub = lazy(() => import('./components/ProjectsHub').then((m) => ({ default: m.ProjectsHub })));
+const AppreciationWall = lazy(() =>
+  import('./components/AppreciationWall').then((m) => ({ default: m.AppreciationWall }))
+);
+const OwnerScheduleScannerModal = lazy(() =>
+  import('./components/OwnerScheduleScannerModal').then((m) => ({ default: m.OwnerScheduleScannerModal }))
+);
 import { OfficialHashtagPicker } from './components/OfficialHashtagPicker';
 import { HashtagsDisplayCard } from './components/HashtagsDisplayCard';
 import { SocialPlatformIcon, resolveOfficialPlatformKey } from './components/SocialPlatformIcon';
@@ -2206,6 +2212,13 @@ export default function App() {
         'avocean_audit_logs_v1'
       ];
       CONTENT_KEYS_TO_CLEAR.forEach((k) => localStorage.removeItem(k));
+      // Also purge any legacy local password fallback keys
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('avocean_pwd_')) {
+          localStorage.removeItem(key);
+        }
+      }
     } catch {}
   }, []);
 
@@ -2381,14 +2394,46 @@ export default function App() {
     const now = new Date();
     return toDateKey(now.getFullYear(), now.getMonth(), now.getDate());
   });
-  const [showWeekOnly, setShowWeekOnly] = useState<boolean>(false);
+  const [showWeekOnly, setShowWeekOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('avocean_pref_show_week_only') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [monthPickerOpen, setMonthPickerOpen] = useState<boolean>(false);
   const [monthPickerYear, setMonthPickerYear] = useState<number>(() => new Date().getFullYear());
   const monthPickerRef = useRef<HTMLDivElement | null>(null);
-  const [activeTab, setActiveTab] = useState<'calendar' | 'list' | 'projects' | 'fanhub' | 'appreciation'>('calendar');
-  const [fanHubSubTab, setFanHubSubTab] = useState<'directory' | 'foodsupport'>('directory');
+  const [activeTab, setActiveTab] = useState<'calendar' | 'list' | 'projects' | 'fanhub' | 'appreciation'>(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_active_tab');
+      if (
+        saved === 'calendar' ||
+        saved === 'list' ||
+        saved === 'projects' ||
+        saved === 'fanhub' ||
+        saved === 'appreciation'
+      ) {
+        return saved;
+      }
+    } catch {}
+    return 'calendar';
+  });
+  const [fanHubSubTab, setFanHubSubTab] = useState<'directory' | 'foodsupport'>(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_fanhub_subtab');
+      if (saved === 'directory' || saved === 'foodsupport') return saved;
+    } catch {}
+    return 'directory';
+  });
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [listViewFilter, setListViewFilter] = useState<'upcoming' | 'past' | 'all'>('upcoming');
+  const [listViewFilter, setListViewFilter] = useState<'upcoming' | 'past' | 'all'>(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_list_filter');
+      if (saved === 'upcoming' || saved === 'past' || saved === 'all') return saved;
+    } catch {}
+    return 'upcoming';
+  });
   const [selectedDayActiveEventId, setSelectedDayActiveEventId] = useState<string | null>(null);
 
   // --- Global Whole-Page Language Translation (Persists across all tabs & reloads) ---
@@ -2515,16 +2560,8 @@ export default function App() {
     showToast('Project removed.');
   };
 
-  // --- Actor Profiles State (Jimmy, Avocean, Sea) - Kept in memory across tab switches ---
+  // --- Actor Profiles State (Jimmy, Avocean, Sea) - Synced live from Cloud Firestore ---
   const [actorProfiles, setActorProfiles] = useState<Record<'jimmy' | 'avocean' | 'sea', ActorProfile>>(INITIAL_ACTOR_PROFILES);
-
-  // Continuous background listener for Actor Profiles (never unmounts)
-  useEffect(() => {
-    const unsub = subscribeToActorProfiles(INITIAL_ACTOR_PROFILES, (updated) => {
-      setActorProfiles(updated);
-    });
-    return () => unsub();
-  }, []);
 
   const handleSaveActorProfiles = async (
     nextProfiles: Record<'jimmy' | 'avocean' | 'sea', ActorProfile>,
@@ -2559,11 +2596,31 @@ export default function App() {
   // Settings & Events State (Pure Cloud Firestore - Live Real-Time)
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
-  const is12Hour = (settings.timeFormat || '12h') === '12h';
+  // Personal 12h/24h Time Format Preference (remembered per user across refreshes)
+  const [userTimeFormat, setUserTimeFormat] = useState<'12h' | '24h' | null>(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_time_format');
+      if (saved === '12h' || saved === '24h') return saved;
+    } catch {}
+    return null;
+  });
+
+  const is12Hour = (userTimeFormat ?? settings.timeFormat ?? '12h') === '12h';
 
   const [events, setEvents] = useState<ScheduleEvent[]>([]);
 
-  const [activeMemberIds, setActiveMemberIds] = useState<string[]>(['jimmy', 'sea', 'avocean']);
+  const [activeMemberIds, setActiveMemberIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_active_members');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((id) => typeof id === 'string')) {
+          return parsed;
+        }
+      }
+    } catch {}
+    return ['jimmy', 'sea', 'avocean'];
+  });
 
   // User Saved Reminders State
   const [userReminders, setUserReminders] = useState<UserReminder[]>(() => {
@@ -2586,13 +2643,60 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
   const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
   const [scheduleScannerModalOpen, setScheduleScannerModalOpen] = useState<boolean>(false);
-  const [showPurchasingTimelines, setShowPurchasingTimelines] = useState<boolean>(true);
-  const [showSelectedDayPurchasingBanners, setShowSelectedDayPurchasingBanners] = useState<boolean>(true);
-  const [showCalendarEvents, setShowCalendarEvents] = useState<boolean>(true);
-  const [showCalendarPurchasing, setShowCalendarPurchasing] = useState<boolean>(true);
+  const [showPurchasingTimelines, setShowPurchasingTimelines] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_show_purchasing_timelines');
+      if (saved === 'false') return false;
+      if (saved === 'true') return true;
+    } catch {}
+    return true;
+  });
+  const [showSelectedDayPurchasingBanners, setShowSelectedDayPurchasingBanners] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_show_day_purchasing_banners');
+      if (saved === 'false') return false;
+      if (saved === 'true') return true;
+    } catch {}
+    return true;
+  });
+  const [showCalendarEvents, setShowCalendarEvents] = useState<boolean>(() => {
+    try {
+      const savedEv = localStorage.getItem('avocean_pref_show_cal_events');
+      const savedPur = localStorage.getItem('avocean_pref_show_cal_purchasing');
+      if (savedEv === 'false' && savedPur === 'false') return true;
+      if (savedEv === 'false') return false;
+      if (savedEv === 'true') return true;
+    } catch {}
+    return true;
+  });
+  const [showCalendarPurchasing, setShowCalendarPurchasing] = useState<boolean>(() => {
+    try {
+      const savedEv = localStorage.getItem('avocean_pref_show_cal_events');
+      const savedPur = localStorage.getItem('avocean_pref_show_cal_purchasing');
+      if (savedEv === 'false' && savedPur === 'false') return true;
+      if (savedPur === 'false') return false;
+      if (savedPur === 'true') return true;
+    } catch {}
+    return true;
+  });
   const [purchasingPhaseFilters, setPurchasingPhaseFilters] = useState<
     Array<'active' | 'upcoming' | 'ending_soon' | 'sold_out' | 'winner'>
-  >([]);
+  >(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_purchasing_phase_filters');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const allowed = new Set(['active', 'upcoming', 'ending_soon', 'sold_out', 'winner']);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (k): k is 'active' | 'upcoming' | 'ending_soon' | 'sold_out' | 'winner' =>
+              typeof k === 'string' && allowed.has(k)
+          );
+        }
+      }
+    } catch {}
+    return [];
+  });
   const togglePurchasingPhaseFilter = (
     key: 'active' | 'upcoming' | 'ending_soon' | 'sold_out' | 'winner'
   ) => {
@@ -2693,13 +2797,13 @@ export default function App() {
   const [activePhotoIndexByEvent, setActivePhotoIndexByEvent] = useState<Record<string, number>>({});
 
   // Event photo fit preference ('contain' = auto-fit full uncropped poster with ambient blur, 'cover' = fill card)
-  const [eventMediaFitPreference, setEventMediaFitPreference] = useState<'contain' | 'cover'>(() => {
+  const [eventMediaFitPreference, setEventMediaFitPreference] = useState<'contain' | 'cover' | null>(() => {
     try {
       const saved = localStorage.getItem('avocean_event_media_fit');
       if (saved === 'contain' || saved === 'cover') return saved;
-      return 'contain'; // Default to auto-fit full poster
+      return null;
     } catch {
-      return 'contain';
+      return null;
     }
   });
   const [eventPhotoFitOverrides, setEventPhotoFitOverrides] = useState<Record<string, 'contain' | 'cover'>>({});
@@ -2711,7 +2815,13 @@ export default function App() {
   // Extended Event Description states (Reader modal & card view expand)
   const [descriptionModalEvent, setDescriptionModalEvent] = useState<ScheduleEvent | null>(null);
   const [descriptionModalSection, setDescriptionModalSection] = useState<'description' | 'registration' | 'purchasing' | 'winner'>('description');
-  const [descriptionModalFontSize, setDescriptionModalFontSize] = useState<'sm' | 'base' | 'lg' | 'xl'>('base');
+  const [descriptionModalFontSize, setDescriptionModalFontSize] = useState<'sm' | 'base' | 'lg' | 'xl'>(() => {
+    try {
+      const saved = localStorage.getItem('avocean_pref_reader_font_size');
+      if (saved === 'sm' || saved === 'base' || saved === 'lg' || saved === 'xl') return saved;
+    } catch {}
+    return 'base';
+  });
   const [expandedDescriptions, setExpandedDescriptions] = useState<Record<string, boolean>>({});
   const [expandedPeriodNotes, setExpandedPeriodNotes] = useState<Record<string, boolean>>({});
   const [descriptionModalCopied, setDescriptionModalCopied] = useState<boolean>(false);
@@ -2809,11 +2919,39 @@ export default function App() {
     isCloudSynced: false
   });
 
-  // Verify connection to Firestore and ensure default accounts on boot
+  // Sticky activation flags so secondary Cloud Firestore listeners only start when needed, then stay live
+  const [projectsCloudActivated, setProjectsCloudActivated] = useState<boolean>(false);
+  const [fanHubCloudActivated, setFanHubCloudActivated] = useState<boolean>(false);
+  const [messagesCloudActivated, setMessagesCloudActivated] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (activeTab === 'projects' || scheduleScannerModalOpen) {
+      setProjectsCloudActivated(true);
+    }
+  }, [activeTab, scheduleScannerModalOpen]);
+
+  useEffect(() => {
+    if (activeTab === 'fanhub' || scheduleScannerModalOpen || loginModalOpen || adminAccountsModalOpen) {
+      setFanHubCloudActivated(true);
+    }
+  }, [activeTab, scheduleScannerModalOpen, loginModalOpen, adminAccountsModalOpen]);
+
+  useEffect(() => {
+    if (isOwner || isAdmin || activeTab === 'appreciation' || inboxModalOpen) {
+      setMessagesCloudActivated(true);
+    }
+  }, [isOwner, isAdmin, activeTab, inboxModalOpen]);
+
+  // Verify connection to Cloud Firestore on boot
   useEffect(() => {
     testFirestoreConnection();
-    ensureDefaultAdminAccounts();
   }, []);
+
+  // Ensure default Owner account only when Owner is active or Login modal is opened
+  useEffect(() => {
+    if (!isOwner && !loginModalOpen) return;
+    ensureDefaultAdminAccounts();
+  }, [isOwner, loginModalOpen]);
 
   // Daily Refreshing Cloud Visits Sync from Firestore
   useEffect(() => {
@@ -2823,7 +2961,7 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Real-Time Events Sync from Firestore across all devices
+  // Real-Time Events Sync from Firestore across all devices (100% Cloud)
   useEffect(() => {
     const unsubscribe = subscribeToEvents(SAMPLE_EVENTS, (cloudEvents) => {
       setEvents(cloudEvents);
@@ -2831,21 +2969,23 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Real-Time Audit History Sync from Firestore
+  // Real-Time Audit History Sync from Firestore (Owner/Admin only)
   useEffect(() => {
+    if (!isOwner && !isAdmin && !auditModalOpen) return;
     const unsubscribe = subscribeToAuditHistory((logs) => {
       setAuditLogs(logs);
     });
     return () => unsubscribe();
-  }, []);
+  }, [isOwner, isAdmin, auditModalOpen]);
 
-  // Real-Time Admin Accounts Sync from Firestore
+  // Real-Time Admin Accounts Sync from Firestore (Owner/Admin only)
   useEffect(() => {
+    if (!isOwner && !isAdmin && !adminAccountsModalOpen) return;
     const unsub = subscribeToAdminAccounts((accounts) => {
       setRegisteredAdmins(accounts.filter((a) => a.role === 'admin'));
     });
     return () => unsub();
-  }, []);
+  }, [isOwner, isAdmin, adminAccountsModalOpen]);
 
   // Ensure detailEvent is always kept synchronized with latest data from Cloud Firestore across all devices
   useEffect(() => {
@@ -2881,7 +3021,7 @@ export default function App() {
     }
   }, [events]);
 
-  // Real-Time Settings & Banner Sync from Firestore
+  // Real-Time Settings & Banner Sync from Firestore (100% Cloud)
   useEffect(() => {
     const unsubscribe = subscribeToSettings(DEFAULT_SETTINGS, (cloudSettings) => {
       setSettings((prev) => ({
@@ -2902,6 +3042,7 @@ export default function App() {
   const prevMsgCountRef = useRef(0);
 
   useEffect(() => {
+    if (!messagesCloudActivated) return;
     const unsubscribe = subscribeToFanMessages([], (cloudMsgs) => {
       // Live arrival notification alert for Owner and Admins
       if (!isInitialMsgLoadRef.current && (isOwner || isAdmin)) {
@@ -2927,10 +3068,11 @@ export default function App() {
       setFanMessages(cloudMsgs);
     });
     return () => unsubscribe();
-  }, [isOwner, isAdmin]);
+  }, [messagesCloudActivated, isOwner, isAdmin]);
 
-  // Real-Time Fan Clubs & Food Projects Sync from Firestore across all devices
+  // Real-Time Fan Clubs & Food Projects Sync from Firestore (activates on Fan Hub / Scanner / Admin)
   useEffect(() => {
+    if (!fanHubCloudActivated) return;
     const unsubClubs = subscribeToFanClubs(INITIAL_FAN_CLUBS, (cloudClubs) => {
       setFanClubs(cloudClubs);
     });
@@ -2941,15 +3083,22 @@ export default function App() {
       unsubClubs();
       unsubProjects();
     };
-  }, []);
+  }, [fanHubCloudActivated]);
 
-  // Real-Time Career Projects Sync from Firestore across all devices
+  // Real-Time Career Projects & Actor Profiles Sync from Firestore (activates on Projects / Scanner)
   useEffect(() => {
+    if (!projectsCloudActivated) return;
     const unsubProjects = subscribeToCareerProjects(INITIAL_CAREER_PROJECTS, (cloudProjects) => {
       setCareerProjects(cloudProjects);
     });
-    return () => unsubProjects();
-  }, []);
+    const unsubProfiles = subscribeToActorProfiles(INITIAL_ACTOR_PROFILES, (updated) => {
+      setActorProfiles(updated);
+    });
+    return () => {
+      unsubProjects();
+      unsubProfiles();
+    };
+  }, [projectsCloudActivated]);
 
 
   const [msgCategory, setMsgCategory] = useState<FanMessageCategory>('calendar');
@@ -3014,9 +3163,6 @@ export default function App() {
       const fresh = await fetchFanMessagesFromFirestore();
       if (Array.isArray(fresh) && fresh.length > 0) {
         setFanMessages(fresh);
-        try {
-          localStorage.setItem('avocean_fan_messages_v1', JSON.stringify(fresh));
-        } catch {}
         showToast(`Inbox refreshed! ${fresh.length} message${fresh.length > 1 ? 's' : ''} synced.`);
       } else {
         showToast('Inbox is up to date.');
@@ -3214,13 +3360,7 @@ export default function App() {
 
   const handleDeleteMessage = async (id: string) => {
     if (!window.confirm('Delete this message from the Inbox?')) return;
-    setFanMessages((prev) => {
-      const updated = prev.filter((m) => m.id !== id);
-      try {
-        localStorage.setItem('avocean_fan_messages_v1', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    setFanMessages((prev) => prev.filter((m) => m.id !== id));
     try {
       await deleteFanMessageFromFirestore(id);
       showToast('Message removed');
@@ -3650,33 +3790,82 @@ export default function App() {
 
   const toggleTimeFormat = () => {
     const nextFormat: '12h' | '24h' = is12Hour ? '24h' : '12h';
-    const updated = { ...settings, timeFormat: nextFormat };
-    setSettings(updated);
+    setUserTimeFormat(nextFormat);
     try {
-      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(updated));
-    } catch (e) {
-      console.warn('Could not save time format', e);
-    }
-    saveSettingsToFirestore(updated).catch(() => {});
+      localStorage.setItem('avocean_pref_time_format', nextFormat);
+    } catch {}
     showToast(`Time format switched to ${nextFormat === '12h' ? '12-Hour AM/PM' : '24-Hour'}`);
   };
 
-  // Sync to local storage
+  // Persist personal UI display & filter preferences across page refreshes (all hub data remains 100% Cloud Firestore)
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
-    } catch (e) {
-      console.warn('Storage save failed', e);
-    }
-  }, [settings]);
+      localStorage.setItem('avocean_pref_show_purchasing_timelines', String(showPurchasingTimelines));
+    } catch {}
+  }, [showPurchasingTimelines]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_EVENTS_KEY, JSON.stringify(events));
-    } catch (e) {
-      console.warn('Storage save failed', e);
-    }
-  }, [events]);
+      localStorage.setItem('avocean_pref_show_day_purchasing_banners', String(showSelectedDayPurchasingBanners));
+    } catch {}
+  }, [showSelectedDayPurchasingBanners]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('avocean_pref_show_cal_events', String(showCalendarEvents));
+      localStorage.setItem('avocean_pref_show_cal_purchasing', String(showCalendarPurchasing));
+    } catch {}
+  }, [showCalendarEvents, showCalendarPurchasing]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('avocean_pref_purchasing_phase_filters', JSON.stringify(purchasingPhaseFilters));
+    } catch {}
+  }, [purchasingPhaseFilters]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('avocean_pref_show_week_only', String(showWeekOnly));
+    } catch {}
+  }, [showWeekOnly]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('avocean_pref_active_members', JSON.stringify(activeMemberIds));
+    } catch {}
+  }, [activeMemberIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('avocean_pref_active_tab', activeTab);
+    } catch {}
+  }, [activeTab]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('avocean_pref_fanhub_subtab', fanHubSubTab);
+    } catch {}
+  }, [fanHubSubTab]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('avocean_pref_list_filter', listViewFilter);
+    } catch {}
+  }, [listViewFilter]);
+
+  useEffect(() => {
+    try {
+      if (eventMediaFitPreference) {
+        localStorage.setItem('avocean_event_media_fit', eventMediaFitPreference);
+      }
+    } catch {}
+  }, [eventMediaFitPreference]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('avocean_pref_reader_font_size', descriptionModalFontSize);
+    } catch {}
+  }, [descriptionModalFontSize]);
 
   useEffect(() => {
     try {
@@ -6502,6 +6691,10 @@ export default function App() {
       }))
     };
     setSettings(updatedSettings);
+    setUserTimeFormat(draftTimeFormat);
+    try {
+      localStorage.setItem('avocean_pref_time_format', draftTimeFormat);
+    } catch {}
     saveSettingsToFirestore(updatedSettings).catch((err) => console.warn('Could not sync settings to Firestore:', err));
     recordAuditLog({
       userEmail: currentUserEmail,
@@ -6870,7 +7063,7 @@ export default function App() {
               {allPosters.length > 0 && (() => {
                 const currentIdx = (activePhotoIndexByEvent[ev.id] ?? 0) % allPosters.length;
                 const activePhotoUrl = allPosters[currentIdx] || allPosters[0];
-                const isFit = (eventPhotoFitOverrides[ev.id] ?? ev.posterFit ?? settings.calendarMediaFit ?? eventMediaFitPreference) === 'contain';
+                const isFit = (eventPhotoFitOverrides[ev.id] ?? ev.posterFit ?? eventMediaFitPreference ?? settings.calendarMediaFit ?? 'contain') === 'contain';
 
                 return (
                   <div className="flex flex-col gap-2.5">
@@ -10478,7 +10671,7 @@ export default function App() {
                     }
                   }}
                   className={`px-2.5 py-1 rounded-full text-[11px] transition-all cursor-pointer ${
-                    (settings.calendarMediaFit ?? eventMediaFitPreference) === 'contain'
+                    (eventMediaFitPreference ?? settings.calendarMediaFit ?? 'contain') === 'contain'
                       ? 'bg-white dark:bg-slate-900 text-purple-700 dark:text-purple-300 shadow-2xs font-extrabold'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
@@ -10501,7 +10694,7 @@ export default function App() {
                     }
                   }}
                   className={`px-2.5 py-1 rounded-full text-[11px] transition-all cursor-pointer ${
-                    (settings.calendarMediaFit ?? eventMediaFitPreference) === 'cover'
+                    (eventMediaFitPreference ?? settings.calendarMediaFit ?? 'contain') === 'cover'
                       ? 'bg-white dark:bg-slate-900 text-purple-700 dark:text-purple-300 shadow-2xs font-extrabold'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
@@ -10584,72 +10777,99 @@ export default function App() {
         /* ============================================================== */
         /* PROJECTS HUB: SHOWS, MOVIES, MUSIC VIDEOS & BRANDS             */
         /* ============================================================== */
-        <ProjectsHub
-          projects={careerProjects}
-          actorProfiles={actorProfiles}
-          onSaveActorProfiles={handleSaveActorProfiles}
-          canEdit={canEditProjects}
-          isOwner={isOwner}
-          currentAccent={currentAccent}
-          containerWidthClass={containerWidthClass}
-          activeMemberIds={activeMemberIds}
-          onToggleMemberFilter={toggleMemberFilter}
-          onSetActiveMemberIds={setActiveMemberIds}
-          preferredTranslationLang={preferredTranslationLang}
-          onSelectTranslationLang={handleSelectTranslationLang}
-          onSaveProject={handleSaveCareerProject}
-          onDeleteProject={handleDeleteCareerProject}
-          onOpenOwnerScanner={isOwner ? () => openOwnerScanner('projects') : undefined}
-          showToast={showToast}
-        />
+        <Suspense
+          fallback={
+            <div className={`${containerWidthClass} py-20 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400`}>
+              <Loader2 className="w-7 h-7 animate-spin" />
+              <span className="text-sm font-bold">Loading Projects...</span>
+            </div>
+          }
+        >
+          <ProjectsHub
+            projects={careerProjects}
+            actorProfiles={actorProfiles}
+            onSaveActorProfiles={handleSaveActorProfiles}
+            canEdit={canEditProjects}
+            isOwner={isOwner}
+            currentAccent={currentAccent}
+            containerWidthClass={containerWidthClass}
+            activeMemberIds={activeMemberIds}
+            onToggleMemberFilter={toggleMemberFilter}
+            onSetActiveMemberIds={setActiveMemberIds}
+            preferredTranslationLang={preferredTranslationLang}
+            onSelectTranslationLang={handleSelectTranslationLang}
+            onSaveProject={handleSaveCareerProject}
+            onDeleteProject={handleDeleteCareerProject}
+            onOpenOwnerScanner={isOwner ? () => openOwnerScanner('projects') : undefined}
+            showToast={showToast}
+          />
+        </Suspense>
       ) : activeTab === 'appreciation' ? (
         /* ============================================================== */
         /* APPRECIATION WALL: FAN THANK YOU NOTES & LOVE MESSAGES         */
         /* ============================================================== */
-        <AppreciationWall
-          messages={fanMessages}
-          allMessages={fanMessages}
-          canEdit={canEditMessages}
-          isOwner={isOwner}
-          currentAccent={currentAccent}
-          containerWidthClass={containerWidthClass}
-          onOpenSayThanks={(recipient) => {
-            if (recipient) setMsgThanksTo(recipient);
-            openLeaveMessageModal('thanks');
-          }}
-          onToggleApproveForWall={handleToggleApproveForWall}
-          onDeleteMessage={handleDeleteMessage}
-          onOpenInbox={() => setInboxModalOpen(true)}
-          showToast={showToast}
-        />
+        <Suspense
+          fallback={
+            <div className={`${containerWidthClass} py-20 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400`}>
+              <Loader2 className="w-7 h-7 animate-spin" />
+              <span className="text-sm font-bold">Loading Appreciation Wall...</span>
+            </div>
+          }
+        >
+          <AppreciationWall
+            messages={fanMessages}
+            allMessages={fanMessages}
+            canEdit={canEditMessages}
+            isOwner={isOwner}
+            currentAccent={currentAccent}
+            containerWidthClass={containerWidthClass}
+            onOpenSayThanks={(recipient) => {
+              if (recipient) setMsgThanksTo(recipient);
+              openLeaveMessageModal('thanks');
+            }}
+            onToggleApproveForWall={handleToggleApproveForWall}
+            onDeleteMessage={handleDeleteMessage}
+            onOpenInbox={() => setInboxModalOpen(true)}
+            showToast={showToast}
+          />
+        </Suspense>
       ) : (
         /* ============================================================== */
         /* FAN HUB: FAN CLUBS DIRECTORY & FOOD SUPPORT PROJECTS           */
         /* ============================================================== */
-        <FanHub
-          fanClubs={fanClubs}
-          foodProjects={foodProjects}
-          canEdit={isOwner || isFanClubAdmin}
-          isOwner={isOwner}
-          canEditClub={canEditClub}
-          canEditFoodProject={canEditFoodProject}
-          canAddClub={isOwner}
-          canAddFoodProject={isOwner}
-          isFanClubAdmin={isFanClubAdmin}
-          currentAccount={currentAccount}
-          events={events}
-          currentAccent={currentAccent}
-          containerWidthClass={containerWidthClass}
-          activeSubTab={fanHubSubTab}
-          onSubTabChange={setFanHubSubTab}
-          onSaveFanClub={handleSaveFanClub}
-          onDeleteFanClub={handleDeleteFanClub}
-          onSaveFoodProject={handleSaveFoodProject}
-          onDeleteFoodProject={handleDeleteFoodProject}
-          onOpenOwnerScanner={isOwner ? (sec) => openOwnerScanner(sec) : undefined}
-          showToast={showToast}
-          activeMemberIds={activeMemberIds}
-        />
+        <Suspense
+          fallback={
+            <div className={`${containerWidthClass} py-20 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400`}>
+              <Loader2 className="w-7 h-7 animate-spin" />
+              <span className="text-sm font-bold">Loading Fan Hub...</span>
+            </div>
+          }
+        >
+          <FanHub
+            fanClubs={fanClubs}
+            foodProjects={foodProjects}
+            canEdit={isOwner || isFanClubAdmin}
+            isOwner={isOwner}
+            canEditClub={canEditClub}
+            canEditFoodProject={canEditFoodProject}
+            canAddClub={isOwner}
+            canAddFoodProject={isOwner}
+            isFanClubAdmin={isFanClubAdmin}
+            currentAccount={currentAccount}
+            events={events}
+            currentAccent={currentAccent}
+            containerWidthClass={containerWidthClass}
+            activeSubTab={fanHubSubTab}
+            onSubTabChange={setFanHubSubTab}
+            onSaveFanClub={handleSaveFanClub}
+            onDeleteFanClub={handleDeleteFanClub}
+            onSaveFoodProject={handleSaveFoodProject}
+            onDeleteFoodProject={handleDeleteFoodProject}
+            onOpenOwnerScanner={isOwner ? (sec) => openOwnerScanner(sec) : undefined}
+            showToast={showToast}
+            activeMemberIds={activeMemberIds}
+          />
+        </Suspense>
       )}
 
       {/* ============================================================== */}
@@ -16302,23 +16522,25 @@ export default function App() {
       {/* OWNER-ONLY MODAL: AUTO SCHEDULE SCANNER & APPROVAL QUEUE       */}
       {/* ============================================================== */}
       {isOwner && scheduleScannerModalOpen && (
-        <OwnerScheduleScannerModal
-          isOpen={scheduleScannerModalOpen}
-          onClose={() => setScheduleScannerModalOpen(false)}
-          ownerEmail={currentAccount?.email || currentUserEmail}
-          ownerPassword={currentAccount?.password}
-          initialSection={scannerInitialSection}
-          currentMonthDate={currentMonthDate}
-          existingEvents={events}
-          existingProjects={careerProjects}
-          existingFanClubs={fanClubs}
-          existingFoodProjects={foodProjects}
-          onApproveCandidate={handleApproveScannedEvent}
-          onEditCandidate={openAddEventModalWithDraft}
-          onApproveProject={handleApproveScannedProject}
-          onApproveFanClub={handleApproveScannedFanClub}
-          onApproveFoodSupport={handleApproveScannedFoodSupport}
-        />
+        <Suspense fallback={null}>
+          <OwnerScheduleScannerModal
+            isOpen={scheduleScannerModalOpen}
+            onClose={() => setScheduleScannerModalOpen(false)}
+            ownerEmail={currentAccount?.email || currentUserEmail}
+            ownerPassword={currentAccount?.password}
+            initialSection={scannerInitialSection}
+            currentMonthDate={currentMonthDate}
+            existingEvents={events}
+            existingProjects={careerProjects}
+            existingFanClubs={fanClubs}
+            existingFoodProjects={foodProjects}
+            onApproveCandidate={handleApproveScannedEvent}
+            onEditCandidate={openAddEventModalWithDraft}
+            onApproveProject={handleApproveScannedProject}
+            onApproveFanClub={handleApproveScannedFanClub}
+            onApproveFoodSupport={handleApproveScannedFoodSupport}
+          />
+        </Suspense>
       )}
 
       {/* ============================================================== */}

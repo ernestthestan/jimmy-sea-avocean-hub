@@ -46,22 +46,23 @@ app.post('/api/owner/scan-schedules', async (req, res) => {
   return res.status(result.status).json(result.payload);
 });
 
-// Security & Anti-cache middleware for mobile browsers (Samsung Internet / Chrome)
+// Security & smart cache middleware: keep HTML & API routes always fresh, while allowing hashed JS/CSS bundles to cache
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-XSS-Protection', '1; mode=block');
 
-  if (
+  const isHashedProdAsset = req.path.startsWith('/assets/');
+  const isPrebundledViteDep = req.path.includes('/node_modules/.vite/deps/');
+
+  if (isHashedProdAsset) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (isPrebundledViteDep) {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+  } else if (
     req.path === '/' ||
     req.path.endsWith('.html') ||
-    req.path.endsWith('.json') ||
-    req.path.endsWith('.tsx') ||
-    req.path.endsWith('.ts') ||
-    req.path.endsWith('.jsx') ||
-    req.path.endsWith('.js') ||
-    req.path.includes('/src/') ||
-    req.path.includes('/@vite/')
+    req.path.startsWith('/api/')
   ) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');
@@ -78,7 +79,7 @@ app.get('/api/version', (_req, res) => {
 });
 
 // Serve public static assets (including og-image.png, favicon, manifests)
-app.use(express.static('public'));
+app.use(express.static('public', { maxAge: '1h' }));
 
 // Vite middleware in dev or static files in production
 async function startServer() {
@@ -90,6 +91,8 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     app.use(express.static('dist', {
+      maxAge: '1y',
+      immutable: true,
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('.html') || filePath.endsWith('.json')) {
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
