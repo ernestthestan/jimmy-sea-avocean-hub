@@ -39,6 +39,7 @@ import type {
   SupportType,
   ProjectStatus as FoodStatus
 } from '../types/fanhub';
+import { extractMissingPeriodsFromPostersFree } from '../lib/freePosterOcr';
 
 export type ScannerTargetSection = 'schedules' | 'projects' | 'fanclubs' | 'food_support';
 
@@ -448,6 +449,8 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [photoAddOpenForId, setPhotoAddOpenForId] = useState<string | null>(null);
   const [photoAddInput, setPhotoAddInput] = useState('');
+  const [posterOcrStatus, setPosterOcrStatus] = useState('');
+  const [ocrBusyCandidateId, setOcrBusyCandidateId] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -463,6 +466,8 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       setShowDuplicates(false);
       setPhotoAddOpenForId(null);
       setPhotoAddInput('');
+      setPosterOcrStatus('');
+      setOcrBusyCandidateId(null);
     }
   }, [isOpen, initialSection]);
 
@@ -482,6 +487,8 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
     setShowDuplicates(false);
     setPhotoAddOpenForId(null);
     setPhotoAddInput('');
+    setPosterOcrStatus('');
+    setOcrBusyCandidateId(null);
   };
 
   const sectionMeta = SECTION_META[activeSection];
@@ -796,9 +803,88 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       setFailedImages({});
       setPhotoAddOpenForId(null);
       setPhotoAddInput('');
+      setPosterOcrStatus('');
+      setOcrBusyCandidateId(null);
 
       if (activeSection === 'schedules') {
-        setScheduleCandidates(Array.isArray(data.events) ? data.events : []);
+        const extractedEvents: ScannedScheduleCandidate[] = Array.isArray(data.events) ? data.events : [];
+        setScheduleCandidates(extractedEvents);
+
+        // Automatically run 100% free built-in poster OCR in the browser when Top Spender / purchasing / winner dates
+        // are missing from the text caption and posters are attached.
+        const candidatesNeedingPosterOcr = extractedEvents.filter((ev) => {
+          const photos = (ev.posterUrls || []).filter((u) => isSafeHttpUrl(u));
+          if (photos.length === 0) return false;
+          const missingSubPeriods = !ev.purchasing || !ev.winnerAnnouncement;
+          if (!missingSubPeriods) return false;
+          const mentionsPromo =
+            /top\s*spender|lucky\s*fan|ผู้โชคดี|ท็อปสเปนเดอร์|สะสมยอด|กติกา|เงื่อนไข|รายละเอียด|ticket|pre-?order|purchas|winner/i.test(
+              `${ev.title || ''} ${ev.description || ''}`
+            );
+          return mentionsPromo || photos.length >= 2;
+        });
+
+        if (candidatesNeedingPosterOcr.length > 0) {
+          const todayBkk = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+          void (async () => {
+            let enrichedTotal = 0;
+            try {
+              for (const cand of candidatesNeedingPosterOcr) {
+                setOcrBusyCandidateId(cand.id);
+                const result = await extractMissingPeriodsFromPostersFree(
+                  cand.posterUrls || [],
+                  {
+                    purchasing: cand.purchasing,
+                    registration: cand.registration,
+                    winnerAnnouncement: cand.winnerAnnouncement,
+                    time: cand.time,
+                  },
+                  todayBkk,
+                  (statusMsg) => setPosterOcrStatus(statusMsg)
+                );
+
+                const foundAny = Boolean(
+                  result.purchasing || result.registration || result.winnerAnnouncement || result.eventTime
+                );
+                if (foundAny) {
+                  enrichedTotal += 1;
+                  setScheduleCandidates((prev) =>
+                    prev.map((item) => {
+                      if (item.id !== cand.id) return item;
+                      return {
+                        ...item,
+                        ...(result.purchasing && !item.purchasing ? { purchasing: result.purchasing } : {}),
+                        ...(result.registration && !item.registration ? { registration: result.registration } : {}),
+                        ...(result.winnerAnnouncement && !item.winnerAnnouncement
+                          ? { winnerAnnouncement: result.winnerAnnouncement }
+                          : {}),
+                        ...(result.eventTime && !item.time
+                          ? {
+                              time: result.eventTime,
+                              isAllDay: false,
+                              ...(result.eventEndTime ? { endTime: result.eventEndTime } : {}),
+                            }
+                          : {}),
+                      };
+                    })
+                  );
+                }
+              }
+              if (enrichedTotal > 0) {
+                setScanNote((prev) => {
+                  const suffix =
+                    ' Also read Top Spender / purchasing & winner announcement dates from the attached poster (free built-in OCR).';
+                  return prev.includes('free built-in OCR') ? prev : `${prev}${suffix}`;
+                });
+              }
+            } catch {
+              // Fail silently — owner can still edit any field manually
+            } finally {
+              setOcrBusyCandidateId(null);
+              setPosterOcrStatus('');
+            }
+          })();
+        }
       } else if (activeSection === 'projects') {
         setProjectCandidates(Array.isArray(data.projects) ? data.projects : []);
       } else if (activeSection === 'fanclubs') {
@@ -818,6 +904,52 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
       setScanError(err?.message || 'Network error while checking for new updates.');
     } finally {
       setIsScanning(false);
+    }
+  };
+
+  const handleManualPosterOcr = async (candidate: ScannedScheduleCandidate) => {
+    if (ocrBusyCandidateId) return;
+    const photos = cleanPhotoList(candidate.posterUrls);
+    if (photos.length === 0) return;
+    const todayBkk = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    setOcrBusyCandidateId(candidate.id);
+    try {
+      const result = await extractMissingPeriodsFromPostersFree(
+        photos,
+        {
+          purchasing: candidate.purchasing,
+          registration: candidate.registration,
+          winnerAnnouncement: candidate.winnerAnnouncement,
+          time: candidate.time,
+        },
+        todayBkk,
+        (statusMsg) => setPosterOcrStatus(statusMsg)
+      );
+      if (result.purchasing || result.registration || result.winnerAnnouncement || result.eventTime) {
+        setScheduleCandidates((prev) =>
+          prev.map((item) => {
+            if (item.id !== candidate.id) return item;
+            return {
+              ...item,
+              ...(result.purchasing && !item.purchasing ? { purchasing: result.purchasing } : {}),
+              ...(result.registration && !item.registration ? { registration: result.registration } : {}),
+              ...(result.winnerAnnouncement && !item.winnerAnnouncement
+                ? { winnerAnnouncement: result.winnerAnnouncement }
+                : {}),
+              ...(result.eventTime && !item.time
+                ? {
+                    time: result.eventTime,
+                    isAllDay: false,
+                    ...(result.eventEndTime ? { endTime: result.eventEndTime } : {}),
+                  }
+                : {}),
+            };
+          })
+        );
+      }
+    } finally {
+      setOcrBusyCandidateId(null);
+      setPosterOcrStatus('');
     }
   };
 
@@ -1347,6 +1479,13 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                 </div>
               </div>
 
+              {posterOcrStatus && (
+                <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-sky-50/90 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs font-semibold text-sky-800 dark:text-sky-200">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-sky-600 dark:text-sky-400" />
+                  <span>{posterOcrStatus}</span>
+                </div>
+              )}
+
               {/* Empty Results */}
               {displayedIdsSet.size === 0 ? (
                 <div className="text-center py-8 px-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 space-y-2.5">
@@ -1555,6 +1694,7 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                                             : ev.registration.endDate
                                               ? `Until ${ev.registration.endDate}`
                                               : 'TBA'}
+                                        {ev.registration.endTime ? ` (${ev.registration.endTime})` : ''}
                                       </span>
                                     )}
                                     {ev.purchasing && (
@@ -1568,12 +1708,14 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                                             : ev.purchasing.endDate
                                               ? `Until ${ev.purchasing.endDate}`
                                               : 'TBA'}
+                                        {ev.purchasing.endTime ? ` (${ev.purchasing.endTime})` : ''}
                                       </span>
                                     )}
                                     {ev.winnerAnnouncement && (
                                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
                                         <Trophy className="w-3 h-3" />
                                         Winners: {ev.winnerAnnouncement.date || 'TBA'}
+                                        {ev.winnerAnnouncement.time ? ` (${ev.winnerAnnouncement.time})` : ''}
                                       </span>
                                     )}
                                   </div>
@@ -1622,6 +1764,17 @@ export const OwnerScheduleScannerModal: React.FC<OwnerScheduleScannerModalProps>
                                     <Pencil className="w-3.5 h-3.5" />
                                     <span>Edit First</span>
                                   </button>
+                                  {activePosters.length > 0 && (!ev.purchasing || !ev.winnerAnnouncement) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleManualPosterOcr(ev)}
+                                      disabled={Boolean(ocrBusyCandidateId) || isBusy || isApprovingAll}
+                                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 disabled:opacity-60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-xs font-bold cursor-pointer transition-all"
+                                    >
+                                      <RefreshCw className={`w-3.5 h-3.5 ${ocrBusyCandidateId === ev.id ? 'animate-spin' : ''}`} />
+                                      <span>{ocrBusyCandidateId === ev.id ? 'Reading...' : 'Read Posters (Free)'}</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => handleDismiss(ev.id)}

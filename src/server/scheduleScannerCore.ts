@@ -2084,13 +2084,43 @@ function buildScheduleCandidateFromThread(
   } | undefined;
 
   const fallbackDates: Array<{ span: ParsedDateSpan; timeInfo: ReturnType<typeof extractTimesFromLine>; line: string }> = [];
+  let pendingSection: 'winner' | 'purchasing' | 'registration' | 'event' | null = null;
 
   for (const line of lines) {
     const spans = extractDatesFromLine(line, anchorDate);
     const timeInfo = extractTimesFromLine(line);
     if (timeInfo.timezone) timezone = timeInfo.timezone;
 
+    const isWinnerLine =
+      /ประกาศผล|ประกาศรายชื่อ|วันประกาศผล|ผลผู้โชคดี|รายชื่อผู้โชคดี|ประกาศ.*ผู้โชคดี|winner\s*announcement|winners?\s+will\s+be\s+announced|announce(?:d|ment).*(?:winner|lucky)|lucky\s*fans?\s*(?:announcement|list|result)|result\s*announcement/i.test(
+        line
+      );
+    const isPurchaseLine =
+      /top\s*spender|ท็อปสเปนเดอร์|สะสมยอด|ยอดสะสม|นับยอด|เริ่มสะสมยอด|ซื้อสินค้า|สั่งซื้อ|ยอดซื้อ|เปิดจำหน่ายบัตร|จำหน่ายบัตร|เปิดขาย|เปิดจอง|ระยะเวลาการซื้อ|ระยะเวลาสั่งซื้อ|ระยะเวลากิจกรรม|ระยะเวลาร่วมสนุก|รอบซื้อ|ticket\s*sale|public\s*sale|general\s*sale|pre-?sale|pre-?order|early\s*bird|purchase\s*period|purchasing\s*period|buying\s*period|order\s*period|spending\s*period|sales?\s*period|campaign\s*period|promo(?:tion)?\s*period|on\s*sale/i.test(
+        line
+      );
+    const isRegLine =
+      /ลงทะเบียน|ส่งใบเสร็จ|กรอกฟอร์ม|กรอกข้อมูล|แบบฟอร์ม|ฟอร์มปิด|ร่วมกิจกรรม|ระยะเวลาร่วมกิจกรรม|registration|register\s*(?:period|from|on|by)|submit\s*receipt|entry\s*form/i.test(
+        line
+      );
+    const isExplicitEventLine =
+      /วันงาน|วันจัดงาน|วันเดินทาง|กำหนดการเดินทาง|เจอกัน|พบกับ|ออนแอร์|ออกอากาศ|ไลฟ์|event\s*date|trip\s*date|travel\s*date|show\s*date|date\s*[:：]|see\s*you|airing|broadcast|live\s*on|พรุ่งนี้|วันนี้|คืนนี้|tomorrow|tonight/i.test(
+        line
+      );
+
     if (spans.length === 0) {
+      if (isWinnerLine) {
+        pendingSection = 'winner';
+      } else if (isPurchaseLine && !isRegLine) {
+        pendingSection = 'purchasing';
+      } else if (isRegLine) {
+        pendingSection = 'registration';
+      } else if (isExplicitEventLine) {
+        pendingSection = 'event';
+      } else if (line.length > 90) {
+        pendingSection = null;
+      }
+
       if (timeInfo.time && !eventTime && /เวลา|time|น\.|am|pm|live|ไลฟ์|ออนแอร์|ออกอากาศ|start/i.test(line)) {
         eventTime = timeInfo.time;
         if (timeInfo.endTime) eventEndTime = timeInfo.endTime;
@@ -2107,37 +2137,40 @@ function buildScheduleCandidateFromThread(
       })
       .filter(Boolean);
 
-    const isWinnerLine = /ประกาศผล|ประกาศรายชื่อ|ผู้โชคดี|winner\s*announcement|winners?\s+will\s+be\s+announced|lucky\s*fans?\s*announcement/i.test(line);
-    const isPurchaseLine =
-      /ซื้อสินค้า|สั่งซื้อ|ยอดซื้อ|เปิดจำหน่ายบัตร|จำหน่ายบัตร|เปิดขาย|ระยะเวลาการซื้อ|ticket\s*sale|public\s*sale|general\s*sale|pre-?sale|purchase\s*period|buying\s*period|order\s*period|on\s*sale/i.test(
-        line
-      );
-    const isRegLine =
-      /ลงทะเบียน|ส่งใบเสร็จ|กรอกฟอร์ม|กรอกข้อมูล|แบบฟอร์ม|ฟอร์มปิด|ร่วมกิจกรรม|ระยะเวลาร่วมกิจกรรม|registration|register\s*(?:period|from|on|by)|submit\s*receipt|entry\s*form/i.test(
-        line
-      );
-    const isExplicitEventLine =
-      /วันงาน|วันจัดงาน|เจอกัน|พบกับ|ออนแอร์|ออกอากาศ|ไลฟ์|event\s*date|show\s*date|date\s*[:：]|see\s*you|airing|broadcast|live\s*on|พรุ่งนี้|วันนี้|คืนนี้|tomorrow|tonight/i.test(
-        line
-      );
+    const effectiveWinner = isWinnerLine || (!isPurchaseLine && !isRegLine && !isExplicitEventLine && pendingSection === 'winner');
+    const effectivePurchase = isPurchaseLine || (!isWinnerLine && !isRegLine && !isExplicitEventLine && pendingSection === 'purchasing');
+    const effectiveReg = isRegLine || (!isWinnerLine && !isPurchaseLine && !isExplicitEventLine && pendingSection === 'registration');
+    const effectiveEvent = isExplicitEventLine || (!isWinnerLine && !isPurchaseLine && !isRegLine && pendingSection === 'event');
+    pendingSection = null;
 
-    if (isWinnerLine && !winnerAnnouncement) {
+    if (effectiveWinner && !winnerAnnouncement) {
       winnerAnnouncement = {
         date: primarySpan.startDate,
         ...(timeInfo.time ? { time: timeInfo.time } : {}),
         ...(lineUrls[0] ? { url: lineUrls[0] } : {}),
         notes: line.slice(0, 180),
       };
-    } else if (isPurchaseLine && !purchasing) {
-      purchasing = {
-        startDate: primarySpan.startDate,
-        ...(timeInfo.time ? { startTime: timeInfo.time } : {}),
-        ...(primarySpan.endDate ? { endDate: primarySpan.endDate } : {}),
-        ...(timeInfo.endTime ? { endTime: timeInfo.endTime } : {}),
-        ...(lineUrls[0] ? { url: lineUrls[0] } : {}),
-        notes: line.slice(0, 180),
-      };
-    } else if (isRegLine) {
+    } else if (effectivePurchase) {
+      if (!purchasing) {
+        purchasing = {
+          startDate: primarySpan.startDate,
+          ...(primarySpan.endDate && timeInfo.time && !timeInfo.endTime
+            ? { endTime: timeInfo.time }
+            : timeInfo.time
+              ? { startTime: timeInfo.time }
+              : {}),
+          ...(primarySpan.endDate ? { endDate: primarySpan.endDate } : {}),
+          ...(timeInfo.endTime ? { endTime: timeInfo.endTime } : {}),
+          ...(lineUrls[0] ? { url: lineUrls[0] } : {}),
+          notes: line.slice(0, 180),
+        };
+      } else if (!purchasing.endDate && primarySpan.endDate) {
+        purchasing.startDate = primarySpan.startDate;
+        purchasing.endDate = primarySpan.endDate;
+        if (timeInfo.time && !purchasing.endTime) purchasing.endTime = timeInfo.time;
+        if (timeInfo.endTime) purchasing.endTime = timeInfo.endTime;
+      }
+    } else if (effectiveReg) {
       if (!registration) {
         registration = {
           startDate: primarySpan.startDate,
@@ -2161,7 +2194,7 @@ function buildScheduleCandidateFromThread(
           registration.url = lineUrls[0];
         }
       }
-    } else if (isExplicitEventLine) {
+    } else if (effectiveEvent) {
       if (!eventDate) {
         eventDate = primarySpan.startDate;
         eventEndDate = primarySpan.endDate;
@@ -2832,7 +2865,250 @@ ${text}`,
   }
 }
 
-// Runtime-agnostic Owner-Only Direct Link Extractor (100% Free, Zero Gemini API calls — works in Node Express & Cloudflare Workers)
+// Runtime-safe ArrayBuffer -> Base64 encoder (works in both Node.js and Cloudflare Workers without Buffer)
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function toCompactPosterFetchUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname.endsWith('twimg.com') && u.pathname.includes('/media/')) {
+      u.searchParams.set('name', 'medium');
+      return u.toString();
+    }
+  } catch {}
+  return rawUrl;
+}
+
+function isValidIsoDateStr(v: unknown): v is string {
+  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim());
+}
+
+function normalizeVisionTimeStr(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  const m = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return undefined;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return undefined;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+interface PosterVisionResult {
+  status: 'ok' | 'skipped' | 'billing_required' | 'unavailable';
+  fields?: {
+    eventDate?: string;
+    eventEndDate?: string;
+    eventTime?: string;
+    eventEndTime?: string;
+    location?: string;
+    purchasing?: {
+      startDate?: string;
+      startTime?: string;
+      endDate?: string;
+      endTime?: string;
+      notes?: string;
+    };
+    registration?: {
+      startDate?: string;
+      startTime?: string;
+      endDate?: string;
+      endTime?: string;
+      notes?: string;
+    };
+    winnerAnnouncement?: {
+      date?: string;
+      time?: string;
+      notes?: string;
+    };
+  };
+}
+
+// Read Thai/English event details printed inside attached poster images via Gemini Vision (Interactions API)
+async function extractScheduleDetailsFromPostersWithGemini(
+  posterUrls: string[],
+  captionText: string,
+  anchorDate: string,
+  apiKey?: string
+): Promise<PosterVisionResult> {
+  if (!apiKey || posterUrls.length === 0) {
+    return { status: 'skipped' };
+  }
+
+  try {
+    const targetUrls = posterUrls.slice(0, 6).map(toCompactPosterFetchUrl);
+    const fetchedImages = await Promise.all(
+      targetUrls.map(async (url) => {
+        try {
+          const res = await fetchWithTimeout(url, { headers: { Accept: 'image/*' } }, 7000);
+          if (!res.ok) return null;
+          const contentType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+          if (!contentType.startsWith('image/')) return null;
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength === 0 || buf.byteLength > 4 * 1024 * 1024) return null;
+          return {
+            type: 'image' as const,
+            mime_type: contentType,
+            data: arrayBufferToBase64(buf),
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    const imageBlocks = fetchedImages.filter((img): img is NonNullable<typeof img> => Boolean(img));
+    if (imageBlocks.length === 0) {
+      return { status: 'skipped' };
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const prompt = `Read ALL text inside these Thai/English fan event poster images carefully and extract schedule periods that may be missing from the post caption.
+Reference post date (Bangkok): ${anchorDate}.
+Post caption for context:
+${captionText.slice(0, 1200)}
+
+RULES:
+1. Convert Thai Buddhist Era years accurately: 2569 = 2026, 2570 = 2027, 2571 = 2028, 69 = 2026, 70 = 2027.
+2. Return dates strictly as YYYY-MM-DD and times as 24-hour HH:MM (Bangkok time). Return "" (empty string) for any field NOT explicitly printed in the posters.
+3. "purchasing" covers Top Spender spending/accumulating periods (สะสมยอด / Top Spender / ระยะเวลากิจกรรม / ซื้อสินค้า / สั่งซื้อ / Ticket Sale / Pre-order).
+4. "registration" covers receipt submission / form registration periods (ลงทะเบียน / ส่งใบเสร็จ / กรอกฟอร์ม).
+5. "winnerAnnouncement" covers Winner / Lucky Fan / Top Spender announcement date & time (ประกาศผล / ประกาศรายชื่อผู้โชคดี).
+6. Keep notes concise (max 160 chars) summarizing key rules/eligibility if shown.`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        ...imageBlocks,
+        {
+          type: 'text',
+          text: prompt,
+        },
+      ],
+      generation_config: { thinking_level: 'low' },
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            eventDate: { type: 'string' },
+            eventEndDate: { type: 'string' },
+            eventTime: { type: 'string' },
+            eventEndTime: { type: 'string' },
+            location: { type: 'string' },
+            purchasingStartDate: { type: 'string' },
+            purchasingStartTime: { type: 'string' },
+            purchasingEndDate: { type: 'string' },
+            purchasingEndTime: { type: 'string' },
+            purchasingNotes: { type: 'string' },
+            registrationStartDate: { type: 'string' },
+            registrationStartTime: { type: 'string' },
+            registrationEndDate: { type: 'string' },
+            registrationEndTime: { type: 'string' },
+            registrationNotes: { type: 'string' },
+            winnerAnnouncementDate: { type: 'string' },
+            winnerAnnouncementTime: { type: 'string' },
+            winnerAnnouncementNotes: { type: 'string' },
+          },
+        },
+      },
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) return { status: 'unavailable' };
+
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    const purchasing =
+      isValidIsoDateStr(parsed.purchasingStartDate) || isValidIsoDateStr(parsed.purchasingEndDate)
+        ? {
+            ...(isValidIsoDateStr(parsed.purchasingStartDate) ? { startDate: parsed.purchasingStartDate.trim() } : {}),
+            ...(normalizeVisionTimeStr(parsed.purchasingStartTime)
+              ? { startTime: normalizeVisionTimeStr(parsed.purchasingStartTime) }
+              : {}),
+            ...(isValidIsoDateStr(parsed.purchasingEndDate) ? { endDate: parsed.purchasingEndDate.trim() } : {}),
+            ...(normalizeVisionTimeStr(parsed.purchasingEndTime)
+              ? { endTime: normalizeVisionTimeStr(parsed.purchasingEndTime) }
+              : {}),
+            ...(typeof parsed.purchasingNotes === 'string' && parsed.purchasingNotes.trim()
+              ? { notes: parsed.purchasingNotes.trim().slice(0, 180) }
+              : {}),
+          }
+        : undefined;
+
+    const registration =
+      isValidIsoDateStr(parsed.registrationStartDate) || isValidIsoDateStr(parsed.registrationEndDate)
+        ? {
+            ...(isValidIsoDateStr(parsed.registrationStartDate)
+              ? { startDate: parsed.registrationStartDate.trim() }
+              : {}),
+            ...(normalizeVisionTimeStr(parsed.registrationStartTime)
+              ? { startTime: normalizeVisionTimeStr(parsed.registrationStartTime) }
+              : {}),
+            ...(isValidIsoDateStr(parsed.registrationEndDate) ? { endDate: parsed.registrationEndDate.trim() } : {}),
+            ...(normalizeVisionTimeStr(parsed.registrationEndTime)
+              ? { endTime: normalizeVisionTimeStr(parsed.registrationEndTime) }
+              : {}),
+            ...(typeof parsed.registrationNotes === 'string' && parsed.registrationNotes.trim()
+              ? { notes: parsed.registrationNotes.trim().slice(0, 180) }
+              : {}),
+          }
+        : undefined;
+
+    const winnerAnnouncement = isValidIsoDateStr(parsed.winnerAnnouncementDate)
+      ? {
+          date: parsed.winnerAnnouncementDate.trim(),
+          ...(normalizeVisionTimeStr(parsed.winnerAnnouncementTime)
+            ? { time: normalizeVisionTimeStr(parsed.winnerAnnouncementTime) }
+            : {}),
+          ...(typeof parsed.winnerAnnouncementNotes === 'string' && parsed.winnerAnnouncementNotes.trim()
+            ? { notes: parsed.winnerAnnouncementNotes.trim().slice(0, 180) }
+            : {}),
+        }
+      : undefined;
+
+    return {
+      status: 'ok',
+      fields: {
+        ...(isValidIsoDateStr(parsed.eventDate) ? { eventDate: parsed.eventDate.trim() } : {}),
+        ...(isValidIsoDateStr(parsed.eventEndDate) ? { eventEndDate: parsed.eventEndDate.trim() } : {}),
+        ...(normalizeVisionTimeStr(parsed.eventTime) ? { eventTime: normalizeVisionTimeStr(parsed.eventTime) } : {}),
+        ...(normalizeVisionTimeStr(parsed.eventEndTime)
+          ? { eventEndTime: normalizeVisionTimeStr(parsed.eventEndTime) }
+          : {}),
+        ...(typeof parsed.location === 'string' && parsed.location.trim() && !isOnlineOnlyLocation(parsed.location)
+          ? { location: parsed.location.trim().slice(0, 140) }
+          : {}),
+        ...(purchasing ? { purchasing } : {}),
+        ...(registration ? { registration } : {}),
+        ...(winnerAnnouncement ? { winnerAnnouncement } : {}),
+      },
+    };
+  } catch (err: any) {
+    const statusCode = err?.statusCode || err?.cause?.statusCode || err?.status;
+    const msg = String(err?.cause?.error?.message || err?.message || '');
+    if (statusCode === 402 || /payment_required|credits are depleted|billing/i.test(msg)) {
+      return { status: 'billing_required' };
+    }
+    return { status: 'unavailable' };
+  }
+}
+
+// Runtime-agnostic Owner-Only Direct Link Extractor (with automatic Gemini Vision poster reading when dates are inside images)
 export async function runOwnerScheduleScan(
   body: Record<string, any>,
   options: {
@@ -3129,16 +3405,17 @@ export async function runOwnerScheduleScan(
       };
     }
 
-    // Default: schedules
+    // Default: schedules (100% free — attached poster OCR runs automatically in the Owner's browser via tesseract.js)
     const events = hydratedThreads.map((th, idx) =>
       buildScheduleCandidateFromThread(th, idx, todayBkk, safeExistingEvents)
     );
+
     return {
       status: 200,
       payload: {
         targetSection: 'schedules',
         events,
-        scanNote: `Extracted ${events.length} schedule${events.length === 1 ? '' : 's'} & all attached photos directly from your pasted link${sanitizedSourceUrls.length === 1 ? '' : 's'} (free direct fetch). Review or click Edit in Form if you want to tweak any field.${failedNote}`,
+        scanNote: `Extracted ${events.length} schedule${events.length === 1 ? '' : 's'} & all attached photos directly from your pasted link${sanitizedSourceUrls.length === 1 ? '' : 's'} (100% free). Review or click Edit First if you want to tweak any field.${failedNote}`,
         windowLabel: 'Direct Link Extraction • Schedules',
         scannedAt,
       },

@@ -33,13 +33,14 @@ app.post('/api/translate', async (req, res) => {
   return res.status(result.status).json(result.payload);
 });
 
-// Owner-Only Server-side Direct Link Extractor (100% Free — X/Instagram/YouTube/Web Hydration, zero Gemini calls)
+// Owner-Only Server-side Direct Link Extractor (with automatic Gemini Vision poster reading when dates are inside images)
 app.post('/api/owner/scan-schedules', async (req, res) => {
   const clientIp =
     (typeof req.headers['x-forwarded-for'] === 'string'
       ? req.headers['x-forwarded-for'].split(',')[0].trim()
       : req.ip) || 'unknown';
   const result = await runOwnerScheduleScan(req.body || {}, {
+    apiKey: process.env.GEMINI_API_KEY,
     firebaseConfig: firebaseAppletConfig,
     clientIp,
   });

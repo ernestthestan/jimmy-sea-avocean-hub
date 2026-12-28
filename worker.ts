@@ -58,6 +58,7 @@ export default {
         (request.headers.get('x-forwarded-for') || '').split(',')[0].trim() ||
         'unknown';
       const result = await runOwnerScheduleScan(body, {
+        apiKey: env.GEMINI_API_KEY,
         firebaseConfig: firebaseConfig as FirebaseAppletConfig,
         clientIp,
       });
