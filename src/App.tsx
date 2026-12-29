@@ -1524,19 +1524,6 @@ export const getPurchasingStatusInfo = (
     ev.purchasingAvailability === 'sold_out' ? 'sold_out' : 'available';
   const isSoldOut = availability === 'sold_out';
 
-  if (isSoldOut) {
-    return {
-      hasPurchasing: true,
-      status: 'sold_out',
-      availability: 'sold_out',
-      isSoldOut: true,
-      statusLabel: 'Sold Out',
-      badgeBg: 'bg-red-100 dark:bg-red-950/80',
-      badgeText: 'text-red-700 dark:text-red-300',
-      badgeBorder: 'border-red-300 dark:border-red-700'
-    };
-  }
-
   const startDate = ev.purchasingStartDate || '';
   const endDate = ev.purchasingEndDate || startDate;
   const tz = ev.purchasingTimezone || ev.timezone || 'BKK';
@@ -1554,6 +1541,44 @@ export const getPurchasingStatusInfo = (
     endUtcMs += 24 * 60 * 60 * 1000;
   }
 
+  // Also check whether the event itself has already finished (used as a fallback when no end date is set, or to auto-close past sold-out events)
+  const eventEndDateStr = ev.endDate || ev.date || '';
+  const eventEndUtcMs = eventEndDateStr
+    ? getPeriodBoundaryUtcMs(eventEndDateStr, undefined, ev.timezone || tz, 'end')
+    : null;
+
+  const isPeriodEnded =
+    (endUtcMs !== null && nowMs >= endUtcMs) ||
+    (endUtcMs === null && eventEndUtcMs !== null && nowMs >= eventEndUtcMs) ||
+    (isSoldOut && eventEndUtcMs !== null && nowMs >= eventEndUtcMs);
+
+  // Once the purchasing period (or a sold-out event) is over, always show grey "Purchasing Closed"
+  if (isPeriodEnded) {
+    return {
+      hasPurchasing: true,
+      status: 'closed',
+      availability,
+      isSoldOut: false,
+      statusLabel: 'Purchasing Closed',
+      badgeBg: 'bg-slate-100 dark:bg-slate-800',
+      badgeText: 'text-slate-600 dark:text-slate-400',
+      badgeBorder: 'border-slate-200 dark:border-slate-700'
+    };
+  }
+
+  if (isSoldOut) {
+    return {
+      hasPurchasing: true,
+      status: 'sold_out',
+      availability: 'sold_out',
+      isSoldOut: true,
+      statusLabel: 'Sold Out',
+      badgeBg: 'bg-red-100 dark:bg-red-950/80',
+      badgeText: 'text-red-700 dark:text-red-300',
+      badgeBorder: 'border-red-300 dark:border-red-700'
+    };
+  }
+
   if (startUtcMs !== null && nowMs < startUtcMs) {
     return {
       hasPurchasing: true,
@@ -1564,19 +1589,6 @@ export const getPurchasingStatusInfo = (
       badgeBg: 'bg-yellow-50 dark:bg-yellow-950/70',
       badgeText: 'text-yellow-800 dark:text-yellow-300',
       badgeBorder: 'border-yellow-300 dark:border-yellow-700'
-    };
-  }
-
-  if (endUtcMs !== null && nowMs >= endUtcMs) {
-    return {
-      hasPurchasing: true,
-      status: 'closed',
-      availability: 'available',
-      isSoldOut: false,
-      statusLabel: 'Purchasing Closed',
-      badgeBg: 'bg-slate-100 dark:bg-slate-800',
-      badgeText: 'text-slate-600 dark:text-slate-400',
-      badgeBorder: 'border-slate-200 dark:border-slate-700'
     };
   }
 
